@@ -1,0 +1,10 @@
+/target/
+/dist/
+*.deb
+*.tar.gz
+*.xwd
+*.bak
+config.json
+debug.log
+.portable
+.DS_Store

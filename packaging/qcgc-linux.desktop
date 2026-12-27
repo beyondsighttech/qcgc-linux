@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=QuentinC Gameroom (Linux)
+GenericName=Accessible Online Game Client
+Comment=Unofficial native Linux client for QuentinC's Playroom (qcsalon.net)
+Exec=qcgc-linux
+Icon=qcgc-linux
+Terminal=false
+Categories=Game;BoardGame;CardGame;
+Keywords=qcsalon;playroom;gameroom;accessible;screenreader;games;
+StartupNotify=true
+StartupWMClass=net.qcsalon.qcgc_linux
