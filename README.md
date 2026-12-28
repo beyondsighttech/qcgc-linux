@@ -11,15 +11,15 @@ Grab the latest packages directly from the [**GitHub Releases**](https://github.
 ### Option A: Debian / Ubuntu / Linux Mint (`.deb`)
 
 ```bash
-sudo apt install ./qcgc-linux_0.1.0-1_amd64.deb
+sudo apt install ./qcgc-linux_0.1.0~alpha.2-1_amd64.deb
 qcgc-linux
 ```
 
 ### Option B: Portable Tarball + Installer (`.tar.gz`, any x86_64 Linux)
 
 ```bash
-tar -xzf qcgc-linux-v0.1.0-alpha.1-linux-x86_64.tar.gz
-cd qcgc-linux-v0.1.0-alpha.1-linux-x86_64
+tar -xzf qcgc-linux-v0.1.0-alpha.2-linux-x86_64.tar.gz
+cd qcgc-linux-v0.1.0-alpha.2-linux-x86_64
 ./install.sh          # Installs to ~/.local (no sudo required)
 # or:
 sudo ./install.sh --system   # Installs to /opt/qcgc-linux + /usr/local/bin
@@ -73,6 +73,7 @@ User config and logs live in `~/.config/qcgc-linux/` and `~/.local/share/qcgc-li
     - Main menu (`2800`: Create/Join/Options) placed on top at login by default (`prefer_main_menu_on_login`, toggleable)
     - Separate toggles for `connecting`, `connected`, and `disconnect` sounds (`connecting` and `connected` default **OFF**)
     - `Output mode` (`auto`/`prism`/`atspi`/`both`), `Speak menu moves via Prism`, `View debug log`, and `Copy last error`
+    - **Built-in GitHub Releases Self-Auto-Updater:** checks for newer releases (including alpha pre-releases) on startup (`auto_check_updates`, toggleable) or on demand via `Check for client updates`, verifies `SHA256SUMS.txt` strictly, atomically replaces portable/`~/.local` installs with a restart prompt, and downloads verified `.deb` packages with the exact install command for `/opt` system installs (`--check-update` CLI flag also available).
 - **Protocol, Audio, Assets, AI & Lua 5.4**
   - Server list fetching (`http://qcsalon.org/serverlist.php`) with built-in TLS/clear fallbacks, strict Rustls verification (with bundled public Let's Encrypt / ISRG intermediates for `qcsalon.net:443`), JWT expiry caching, and 45s initial handshake wait.
   - Parses both string and JSON-object `playSound` payloads, `showMenu`/`updateMenu`/`updateMenuItem`/`deleteMenuItem`/`moveToMenuItem`/`closeMenu`, `prompt`/`promptNumber`/`messageBox`, `requestAttention`, `requestSoundState`, `webTip`, `localCommand`, binary frames, and legacy commands.
@@ -104,12 +105,12 @@ cargo build --release --offline
 To build release packages (`.tar.gz`, `.deb`, and `SHA256SUMS.txt`):
 
 ```bash
-./packaging/build-release.sh v0.1.0-alpha.1
+./packaging/build-release.sh v0.1.0-alpha.2
 ```
 
 ## Runtime Dependencies
 
-- Required: `libgtk-4-1`, `libopenal1`, `libdbus-1-3`
+- Required: `libgtk-4-1`, `libopenal1`, `libdbus-1-3`, `libstdc++6`
 - Optional: `orca`, `speech-dispatcher`, `libnotify-bin`, `stockfish` (Chess AI), `gnugo` (Go AI)
 
 ## License & Disclaimer

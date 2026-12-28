@@ -25,11 +25,27 @@ use gtk4::prelude::*;
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
+use std::time::Duration;
 
 const APP_ID: &str = "net.qcsalon.qcgc_linux";
 
 fn ipc_socket_path() -> PathBuf {
-    std::env::temp_dir().join("QCGCWX30.sock")
+    let base = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute() && p.is_dir())
+        .unwrap_or_else(|| {
+            let uid = unsafe { libc::getuid() };
+            std::env::temp_dir().join(format!("qcgc-linux-{uid}"))
+        });
+    let dir = base.join("qcgc-linux");
+    if std::fs::create_dir_all(&dir).is_ok() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    dir.join("QCGCWX30.sock")
 }
 
 /// Single-instance IPC matching `qcgc.exe` (`QCGCWX30.sock` + `allowmultiinstance`).
@@ -43,7 +59,7 @@ fn try_focus_existing_instance(args: &[String]) -> bool {
     } else {
         "foreground".to_string()
     };
-    let _ = stream.write_all(msg.as_bytes());
+    let _ = stream.write_all(&msg.as_bytes()[..msg.len().min(4096)]);
     true
 }
 
@@ -53,14 +69,20 @@ fn spawn_ipc_listener(ipc_tx: std::sync::mpsc::Sender<String>) {
     let Ok(listener) = UnixListener::bind(&sock) else {
         return;
     };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600));
+    }
     std::thread::Builder::new()
         .name("qcgc-ipc".into())
         .spawn(move || {
             for stream in listener.incoming().flatten() {
-                let mut s = stream;
+                let s = stream;
+                let _ = s.set_read_timeout(Some(Duration::from_secs(1)));
                 let mut buf = String::new();
-                if s.read_to_string(&mut buf).is_ok() {
-                    log::info!("IPC message received: {buf}");
+                if s.take(4096).read_to_string(&mut buf).is_ok() && !buf.is_empty() {
+                    log::info!("IPC message received ({} bytes)", buf.len());
                     let _ = ipc_tx.send(buf);
                 }
             }
@@ -72,13 +94,40 @@ fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let args: Vec<String> = std::env::args().collect();
 
-    // Quick CLI self-check mode (useful for headless smoke tests).
     if args.iter().any(|a| a == "--version") {
         println!(
             "qcgc-linux {} (protocol {})",
             env!("CARGO_PKG_VERSION"),
             protocol::CLIENT_VERSION
         );
+        return;
+    }
+
+    if args.iter().any(|a| a == "--check-update") {
+        match updater::check_github_update_blocking(env!("CARGO_PKG_VERSION"), true) {
+            Ok(Some(info)) => {
+                println!(
+                    "UPDATE_AVAILABLE {} -> {} ({})",
+                    info.current_version, info.latest_version, info.html_url
+                );
+                if let Some(ref a) = info.download_asset {
+                    println!("ASSET {} ({} bytes)", a.name, a.size);
+                }
+                if let Some(ref d) = info.deb_asset {
+                    println!("DEB {} ({} bytes)", d.name, d.size);
+                }
+                if info.checksums_url.is_some() {
+                    println!("SHA256SUMS present");
+                }
+            }
+            Ok(None) => {
+                println!("UP_TO_DATE {}", env!("CARGO_PKG_VERSION"));
+            }
+            Err(e) => {
+                eprintln!("UPDATE_CHECK_ERROR {e}");
+                std::process::exit(1);
+            }
+        }
         return;
     }
 
@@ -102,7 +151,7 @@ fn main() {
         ui::build_ui(app, cfg);
         if let Some(rx) = ipc_rx_cell.borrow_mut().take() {
             let app_c = app.clone();
-            gtk4::glib::timeout_add_local(std::time::Duration::from_millis(250), move || {
+            gtk4::glib::timeout_add_local(Duration::from_millis(250), move || {
                 while let Ok(msg) = rx.try_recv() {
                     if msg.contains("foreground") || !msg.trim().is_empty() {
                         if let Some(win) = app_c.active_window() {

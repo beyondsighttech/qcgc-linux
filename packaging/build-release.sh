@@ -6,13 +6,14 @@ cd "$ROOT"
 
 VERSION="$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
 PKG_TAG="${1:-${VERSION}}"
+DEB_VERSION="$(echo "$VERSION" | sed 's/-/~/g')"
 DIST="$ROOT/dist"
 STAGE_TMP="$(mktemp -d)"
 trap 'rm -rf "$STAGE_TMP"' EXIT
 TAR_STAGE="$STAGE_TMP/qcgc-linux-${PKG_TAG}-linux-x86_64"
 DEB_STAGE="$STAGE_TMP/deb-stage"
 
-rm -rf "$DIST/qcgc-linux-${PKG_TAG}-linux-x86_64.tar.gz" "$DIST/qcgc-linux_${VERSION}-1_amd64.deb" "$DIST/SHA256SUMS.txt"
+rm -rf "$DIST/qcgc-linux-${PKG_TAG}-linux-x86_64.tar.gz" "$DIST/qcgc-linux_${DEB_VERSION}-1_amd64.deb" "$DIST/SHA256SUMS.txt"
 mkdir -p "$DIST" "$TAR_STAGE/lib" "$TAR_STAGE/icons" "$DEB_STAGE/DEBIAN" "$DEB_STAGE/opt/qcgc-linux/lib" "$DEB_STAGE/usr/bin" "$DEB_STAGE/usr/share/applications" "$DEB_STAGE/usr/share/doc/qcgc-linux"
 chmod 755 "$DEB_STAGE/DEBIAN"
 
@@ -32,8 +33,12 @@ import os
 im = Image.open("$ROOT/assets/logo.ico")
 for sz in (16, 32, 64, 128):
     out_dir = "$DEB_STAGE/usr/share/icons/hicolor/{}x{}/apps".format(sz, sz)
+    tar_icon_dir = "$TAR_STAGE/icons/{}x{}".format(sz, sz)
     os.makedirs(out_dir, exist_ok=True)
-    im.resize((sz, sz), Image.LANCZOS).save(os.path.join(out_dir, "qcgc-linux.png"))
+    os.makedirs(tar_icon_dir, exist_ok=True)
+    resized = im.resize((sz, sz), Image.LANCZOS)
+    resized.save(os.path.join(out_dir, "qcgc-linux.png"))
+    resized.save(os.path.join(tar_icon_dir, "qcgc-linux.png"))
 im.resize((128, 128), Image.LANCZOS).save("$TAR_STAGE/icons/qcgc-linux.png")
 PY
 
@@ -75,22 +80,28 @@ if [ "$MODE" = "system" ]; then
   APP_DIR="/opt/qcgc-linux"
   BIN_LINK="/usr/local/bin/qcgc-linux"
   DESKTOP_DIR="/usr/share/applications"
-  ICON_DIR="/usr/share/icons/hicolor/128x128/apps"
+  ICON_ROOT="/usr/share/icons/hicolor"
 else
   APP_DIR="$HOME/.local/opt/qcgc-linux"
   BIN_LINK="$HOME/.local/bin/qcgc-linux"
   DESKTOP_DIR="$HOME/.local/share/applications"
-  ICON_DIR="$HOME/.local/share/icons/hicolor/128x128/apps"
+  ICON_ROOT="$HOME/.local/share/icons/hicolor"
 fi
 
-mkdir -p "$APP_DIR/lib" "$(dirname "$BIN_LINK")" "$DESKTOP_DIR" "$ICON_DIR"
+mkdir -p "$APP_DIR/lib" "$(dirname "$BIN_LINK")" "$DESKTOP_DIR"
 rm -rf "$APP_DIR/assets"
 cp "$SRC/qcgc-linux" "$APP_DIR/qcgc-linux"
 chmod 755 "$APP_DIR/qcgc-linux"
 cp "$SRC/lib/libprism.so" "$APP_DIR/lib/libprism.so"
 chmod 644 "$APP_DIR/lib/libprism.so"
 cp -r "$SRC/assets" "$APP_DIR/assets"
-cp "$SRC/icons/qcgc-linux.png" "$ICON_DIR/qcgc-linux.png"
+find "$APP_DIR/assets" -type d -exec chmod 755 {} +
+find "$APP_DIR/assets" -type f -exec chmod 644 {} +
+for sz in 16 32 64 128; do
+  mkdir -p "$ICON_ROOT/${sz}x${sz}/apps"
+  cp "$SRC/icons/${sz}x${sz}/qcgc-linux.png" "$ICON_ROOT/${sz}x${sz}/apps/qcgc-linux.png"
+  chmod 644 "$ICON_ROOT/${sz}x${sz}/apps/qcgc-linux.png"
+done
 ln -sf "$APP_DIR/qcgc-linux" "$BIN_LINK"
 
 sed "s|^Exec=.*|Exec=$BIN_LINK|" "$SRC/qcgc-linux.desktop" > "$DESKTOP_DIR/qcgc-linux.desktop"
@@ -100,7 +111,7 @@ if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database "$DESKTOP_DIR" >/dev/null 2>&1 || true
 fi
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
-  gtk-update-icon-cache -f -t "$(dirname "$(dirname "$ICON_DIR")")" >/dev/null 2>&1 || true
+  gtk-update-icon-cache -f -t "$ICON_ROOT" >/dev/null 2>&1 || true
 fi
 
 echo "Installed qcgc-linux to $APP_DIR"
@@ -129,9 +140,15 @@ if [ "$MODE" = "auto" ]; then
   if [ "$(id -u)" -eq 0 ]; then MODE="system"; else MODE="user"; fi
 fi
 if [ "$MODE" = "system" ]; then
-  rm -rf /opt/qcgc-linux /usr/local/bin/qcgc-linux /usr/share/applications/qcgc-linux.desktop /usr/share/icons/hicolor/128x128/apps/qcgc-linux.png
+  rm -rf /opt/qcgc-linux /usr/local/bin/qcgc-linux /usr/share/applications/qcgc-linux.desktop
+  for sz in 16 32 64 128; do
+    rm -f "/usr/share/icons/hicolor/${sz}x${sz}/apps/qcgc-linux.png"
+  done
 else
-  rm -rf "$HOME/.local/opt/qcgc-linux" "$HOME/.local/bin/qcgc-linux" "$HOME/.local/share/applications/qcgc-linux.desktop" "$HOME/.local/share/icons/hicolor/128x128/apps/qcgc-linux.png"
+  rm -rf "$HOME/.local/opt/qcgc-linux" "$HOME/.local/bin/qcgc-linux" "$HOME/.local/share/applications/qcgc-linux.desktop"
+  for sz in 16 32 64 128; do
+    rm -f "$HOME/.local/share/icons/hicolor/${sz}x${sz}/apps/qcgc-linux.png"
+  done
 fi
 echo "Uninstalled qcgc-linux ($MODE)."
 echo "User config/logs in ~/.config/qcgc-linux and ~/.local/share/qcgc-linux were kept."
@@ -155,13 +172,13 @@ cp "$ROOT/vendor/prism/mpl-2.0.txt" "$DEB_STAGE/usr/share/doc/qcgc-linux/PRISM-M
 INSTALLED_KB="$(du -sk "$DEB_STAGE" | cut -f1)"
 cat > "$DEB_STAGE/DEBIAN/control" <<EOF
 Package: qcgc-linux
-Version: ${VERSION}-1
+Version: ${DEB_VERSION}-1
 Section: games
 Priority: optional
 Architecture: amd64
 Installed-Size: ${INSTALLED_KB}
 Maintainer: BeyondSight Tech <https://github.com/beyondsighttech/qcgc-linux>
-Depends: libc6, libgtk-4-1, libopenal1, libdbus-1-3
+Depends: libc6, libstdc++6, libgtk-4-1, libopenal1, libdbus-1-3
 Recommends: orca, speech-dispatcher, libnotify-bin, stockfish, gnugo
 Homepage: https://github.com/beyondsighttech/qcgc-linux
 Description: Unofficial native Linux client for QuentinC's Playroom (qcsalon.net)
@@ -188,15 +205,20 @@ set -e
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
 fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
+fi
 exit 0
 EOF
 chmod 755 "$DEB_STAGE/DEBIAN/postrm"
 
 find "$DEB_STAGE" -type d -exec chmod 755 {} +
+find "$DEB_STAGE/opt/qcgc-linux/assets" -type f -exec chmod 644 {} +
+find "$DEB_STAGE/usr/share/doc/qcgc-linux" -type f -exec chmod 644 {} +
 chmod 644 "$DEB_STAGE/DEBIAN/control"
 chmod 755 "$DEB_STAGE/DEBIAN/postinst" "$DEB_STAGE/DEBIAN/postrm"
-dpkg-deb --build --root-owner-group "$DEB_STAGE" "$DIST/qcgc-linux_${VERSION}-1_amd64.deb"
+dpkg-deb --build --root-owner-group "$DEB_STAGE" "$DIST/qcgc-linux_${DEB_VERSION}-1_amd64.deb"
 
-(cd "$DIST" && sha256sum "qcgc-linux-${PKG_TAG}-linux-x86_64.tar.gz" "qcgc-linux_${VERSION}-1_amd64.deb" > SHA256SUMS.txt)
+(cd "$DIST" && sha256sum "qcgc-linux-${PKG_TAG}-linux-x86_64.tar.gz" "qcgc-linux_${DEB_VERSION}-1_amd64.deb" > SHA256SUMS.txt)
 ls -lh "$DIST"
 cat "$DIST/SHA256SUMS.txt"

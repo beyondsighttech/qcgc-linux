@@ -26,12 +26,12 @@ use crate::protocol::{
 use crate::speech::{SpeechEngine, SpeechSettings};
 use crate::ui::connect_dialog::{ConnectSubmission, show_connect_dialog};
 use crate::ui::dialogs::{
-    create_progress_dialog, desktop_notify, open_browser_html, open_browser_url,
-    show_about_dialog, show_message_box, show_prompt_dialog, show_prompt_number_dialog,
-    show_readonly_text_dialog,
+    create_progress_dialog, desktop_notify, dialog_should_use_prism, open_browser_html,
+    open_browser_url, show_about_dialog, show_message_box, show_prompt_dialog,
+    show_prompt_number_dialog, show_readonly_text_dialog, show_update_dialog,
 };
 use crate::ui::local_menus::{MENU_AUDIO, MENU_OFFLINE, MENU_ROOT_LOCAL};
-use crate::updater::download_file_async;
+use crate::updater::{UpdateInfo, check_github_update_async, download_file_async};
 
 use base64::Engine as _;
 use gtk4::gdk;
@@ -128,6 +128,15 @@ impl AppState {
             self.live_label.set_text(text);
             self.live_label
                 .announce(text, gtk4::AccessibleAnnouncementPriority::Medium);
+        }
+    }
+
+    pub fn dialog_speech(&self) -> Option<&SpeechEngine> {
+        let cfg = self.config.borrow();
+        if dialog_should_use_prism(cfg.speech.enabled, &cfg.speech.output_mode) {
+            Some(&self.speech)
+        } else {
+            None
         }
     }
 
@@ -826,17 +835,27 @@ impl AppState {
                 true
             }
             AccelAction::ToggleSpeech => {
-                let mut cfg = self.config.borrow_mut();
-                cfg.speech.enabled = !cfg.speech.enabled;
-                let now_on = cfg.speech.enabled;
-                let _ = cfg.save();
-                drop(cfg);
+                let (now_on, mode) = {
+                    let mut cfg = self.config.borrow_mut();
+                    cfg.speech.enabled = !cfg.speech.enabled;
+                    let now_on = cfg.speech.enabled;
+                    let mode = cfg.speech.output_mode.clone();
+                    let _ = cfg.save();
+                    (now_on, mode)
+                };
                 let msg = self
                     .tr
                     .borrow()
                     .get_plain(if now_on { "speechNowOn" } else { "speechNowOff" });
-                self.live_label.set_text(&msg);
-                self.speech.output(&msg, true, true);
+                let use_prism = matches!(mode.as_str(), "prism" | "both")
+                    || (mode == "auto" && self.speech.has_speech_backend());
+                if use_prism {
+                    self.speech.output(&msg, true, true);
+                } else {
+                    self.live_label.set_text(&msg);
+                    self.live_label
+                        .announce(&msg, gtk4::AccessibleAnnouncementPriority::Medium);
+                }
                 true
             }
             AccelAction::FocusHistory => {
@@ -988,7 +1007,7 @@ impl AppState {
         show_prompt_dialog(
             &self.window,
             &v,
-            &self.speech,
+            self.dialog_speech(),
             Rc::new(move |res| {
                 if let Some(q) = res.filter(|x| !x.trim().is_empty()) {
                     *s.search_query.borrow_mut() = q;
@@ -1057,7 +1076,79 @@ impl AppState {
         let lines: Vec<&str> = raw.lines().collect();
         let start = lines.len().saturating_sub(200);
         let tail = lines[start..].join("\n");
-        show_readonly_text_dialog(&self.window, "debug.log (last 200 lines)", &tail, &self.speech);
+        show_readonly_text_dialog(
+            &self.window,
+            "debug.log (last 200 lines)",
+            &tail,
+            self.dialog_speech(),
+        );
+    }
+
+    pub fn restart_self(self: &Rc<Self>) {
+        if let Ok(exe) = std::env::current_exe() {
+            #[cfg(unix)]
+            {
+                let _ = std::process::Command::new("sh")
+                    .args(["-c", "sleep 1; exec \"$1\"", "--"])
+                    .arg(&exe)
+                    .spawn();
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = std::process::Command::new(&exe).spawn();
+            }
+        }
+        self.allow_quit.set(true);
+        self.window.close();
+    }
+
+    pub fn check_for_updates(self: &Rc<Self>, silent_if_current: bool) {
+        if !silent_if_current {
+            self.announce("Checking for client updates...", true, false);
+        }
+        let (tx, mut rx) = mpsc::unbounded_channel::<Result<Option<UpdateInfo>, String>>();
+        check_github_update_async(
+            env!("CARGO_PKG_VERSION").to_string(),
+            true,
+            move |res| {
+                let _ = tx.send(res);
+            },
+        );
+        let s = self.clone();
+        glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
+            match rx.try_recv() {
+                Ok(Ok(Some(info))) => {
+                    let s_msg = s.clone();
+                    let s_rs = s.clone();
+                    show_update_dialog(
+                        &s.window,
+                        info,
+                        Rc::new(move |msg| s_msg.push_system_message(&msg)),
+                        Rc::new(move || s_rs.restart_self()),
+                    );
+                    glib::ControlFlow::Break
+                }
+                Ok(Ok(None)) => {
+                    if !silent_if_current {
+                        s.push_system_message(&format!(
+                            "You are running the latest version ({}).",
+                            env!("CARGO_PKG_VERSION")
+                        ));
+                    }
+                    glib::ControlFlow::Break
+                }
+                Ok(Err(e)) => {
+                    if !silent_if_current {
+                        s.push_system_message(&format!("Update check failed: {e}"));
+                    } else {
+                        log::debug!("Silent update check failed: {e}");
+                    }
+                    glib::ControlFlow::Break
+                }
+                Err(mpsc::error::TryRecvError::Empty) => glib::ControlFlow::Continue,
+                Err(mpsc::error::TryRecvError::Disconnected) => glib::ControlFlow::Break,
+            }
+        });
     }
 
     pub fn copy_last_error(&self) {
@@ -1280,14 +1371,14 @@ impl AppState {
                 if active_updated {
                     self.render_history();
                 }
-                if !ch.sound.is_empty() && ch.sndplay_mode != 0 {
+                let win_active = self.window.is_active();
+                if HistoryManager::should_play_sound(&ch, win_active, arcade) {
                     if ch.sound_type == "notification" {
                         self.audio.play_notification(&ch.sound);
                     } else {
                         self.audio.play_sound_on_bus(&ch.sound, channel, AudioBus::Sound);
                     }
                 }
-                let win_active = self.window.is_active();
                 if ch.desktop_notif && !win_active {
                     desktop_notify("QuentinC Gameroom", &text);
                 }
@@ -1389,7 +1480,7 @@ impl AppState {
                 show_prompt_dialog(
                     &self.window,
                     &v,
-                    &self.speech,
+                    self.dialog_speech(),
                     Rc::new(move |val| {
                         if let Some(value) = val {
                             s.send(ClientMsg::PromptResponse { id, value });
@@ -1403,7 +1494,7 @@ impl AppState {
                 show_prompt_number_dialog(
                     &self.window,
                     &v,
-                    &self.speech,
+                    self.dialog_speech(),
                     Rc::new(move |val| {
                         if let Some(value) = val {
                             s.send(ClientMsg::PromptNumberResponse { id, value });
@@ -1417,7 +1508,7 @@ impl AppState {
                 show_message_box(
                     &self.window,
                     &v,
-                    &self.speech,
+                    self.dialog_speech(),
                     Rc::new(move |result| {
                         s.send(ClientMsg::MessageBoxResponse { id, result });
                     }),
@@ -1537,6 +1628,14 @@ impl AppState {
                 }
                 let title = self.tr.borrow().get_plain("Download");
                 let (pwin, bar, lbl) = create_progress_dialog(&self.window, &title);
+                let pwin_closed = Rc::new(Cell::new(false));
+                {
+                    let pc = pwin_closed.clone();
+                    pwin.connect_close_request(move |_| {
+                        pc.set(true);
+                        glib::Propagation::Proceed
+                    });
+                }
                 let (ptx, mut prx) =
                     mpsc::unbounded_channel::<(f64, String, Option<Result<(), String>>)>();
                 let ptx_done = ptx.clone();
@@ -1553,12 +1652,16 @@ impl AppState {
                 let s = self.clone();
                 glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
                     while let Ok((frac, text, done)) = prx.try_recv() {
-                        bar.set_fraction(frac);
-                        if !text.is_empty() {
-                            lbl.set_text(&text);
+                        if !pwin_closed.get() {
+                            bar.set_fraction(frac);
+                            if !text.is_empty() {
+                                lbl.set_text(&text);
+                            }
                         }
                         if let Some(res) = done {
-                            pwin.close();
+                            if !pwin_closed.get() {
+                                pwin.close();
+                            }
                             match res {
                                 Ok(()) => {
                                     s.push_system_message(&s.tr.borrow().get_plain("DownloadSuccess"))
@@ -1568,12 +1671,16 @@ impl AppState {
                             return glib::ControlFlow::Break;
                         }
                     }
+                    if pwin_closed.get() {
+                        return glib::ControlFlow::Break;
+                    }
                     glib::ControlFlow::Continue
                 });
             }
             ServerEvent::RequestFileInfo { file, id } => {
-                let path = Config::data_dir().join(&file);
-                let hash = std::fs::read(&path)
+                let hash = crate::assets::sanitize_rel_path(&file)
+                    .map(|clean| Config::data_dir().join(clean))
+                    .and_then(|path| std::fs::read(path).ok())
                     .map(|b| crate::assets::sha256_hex(&b))
                     .unwrap_or_default();
                 self.send(ClientMsg::PromptResponse { id, value: hash });
@@ -1611,7 +1718,7 @@ impl AppState {
                 });
             }
             ServerEvent::Inbox { kind, payload } => {
-                show_readonly_text_dialog(&self.window, &kind, &payload, &self.speech);
+                show_readonly_text_dialog(&self.window, &kind, &payload, self.dialog_speech());
             }
             ServerEvent::ChangeLanguage { language } => {
                 self.tr
@@ -2133,10 +2240,14 @@ pub fn build_ui(app: &Application, initial_config: Config) {
                 return glib::Propagation::Stop;
             }
 
-            // Forward raw key presses into active Lua arcade game too.
-            if let Some(ref host) = *s.lua_host.borrow() {
-                if let Some(code) = encode_server_key(lkey, mods) {
-                    host.input.key_down(code);
+            // Forward raw key presses into active Lua arcade game only when NOT typing in chat or navigating local menus.
+            let typing_chat = focus_is_within(&s.window, &s.chat_entry);
+            let in_local_menu = s.menu_stack.borrow().last().map(|m| m.id < 0).unwrap_or(false);
+            if !typing_chat && !in_local_menu {
+                if let Some(ref host) = *s.lua_host.borrow() {
+                    if let Some(code) = encode_server_key(lkey, mods) {
+                        host.input.key_down(code);
+                    }
                 }
             }
 
@@ -2425,16 +2536,20 @@ pub fn build_ui(app: &Application, initial_config: Config) {
     {
         let s = state.clone();
         key_ctrl.connect_key_released(move |_, keyval, _keycode, mod_state| {
-            if let Some(ref host) = *s.lua_host.borrow() {
-                if let Some(lkey) = logical_key_from_gdk_keyval(keyval.into_glib()) {
-                    let mods = Modifiers {
-                        shift: mod_state.contains(gdk::ModifierType::SHIFT_MASK),
-                        ctrl: mod_state.contains(gdk::ModifierType::CONTROL_MASK),
-                        alt: mod_state.contains(gdk::ModifierType::ALT_MASK),
-                        meta: mod_state.contains(gdk::ModifierType::SUPER_MASK),
-                    };
-                    if let Some(code) = encode_server_key(lkey, mods) {
-                        host.input.key_up(code);
+            let typing_chat = focus_is_within(&s.window, &s.chat_entry);
+            let in_local_menu = s.menu_stack.borrow().last().map(|m| m.id < 0).unwrap_or(false);
+            if !typing_chat && !in_local_menu {
+                if let Some(ref host) = *s.lua_host.borrow() {
+                    if let Some(lkey) = logical_key_from_gdk_keyval(keyval.into_glib()) {
+                        let mods = Modifiers {
+                            shift: mod_state.contains(gdk::ModifierType::SHIFT_MASK),
+                            ctrl: mod_state.contains(gdk::ModifierType::CONTROL_MASK),
+                            alt: mod_state.contains(gdk::ModifierType::ALT_MASK),
+                            meta: mod_state.contains(gdk::ModifierType::SUPER_MASK),
+                        };
+                        if let Some(code) = encode_server_key(lkey, mods) {
+                            host.input.key_up(code);
+                        }
                     }
                 }
             }
@@ -2479,7 +2594,7 @@ pub fn build_ui(app: &Application, initial_config: Config) {
             show_message_box(
                 win,
                 &v,
-                &s.speech,
+                s.dialog_speech(),
                 Rc::new(move |res| {
                     if res == 2 {
                         s2.allow_quit.set(true);
@@ -2508,6 +2623,13 @@ pub fn build_ui(app: &Application, initial_config: Config) {
     // Leave MenuListCtrl EMPTY at startup/while connecting (exact Windows QCGC behavior).
     state.render_menu();
     window.present();
+
+    if state.config.borrow().general.auto_check_updates {
+        let s_upd = state.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || {
+            s_upd.check_for_updates(true);
+        });
+    }
 
     if auto_login && !saved_login.is_empty() && !saved_pass.is_empty() {
         state.start_login(ConnectSubmission {

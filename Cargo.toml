@@ -1,6 +1,6 @@
 [package]
 name = "qcgc-linux"
-version = "0.1.0"
+version = "0.1.0-alpha.2"
 edition = "2024"
 description = "Unofficial native Linux client for QuentinC's Playroom (qcsalon.net) with GTK4 accessibility and Prism screen reader integration"
 license = "MIT"

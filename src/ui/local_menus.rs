@@ -270,6 +270,8 @@ pub fn build_local_menu_model(
         ],
         MENU_ENHANCEMENTS => vec![
             check_item("Main menu (Create/Join) on top at login", "enh_mainmenu", cfg.general.prefer_main_menu_on_login),
+            check_item("Check for updates on startup", "enh_auto_update", cfg.general.auto_check_updates),
+            plain_item("Check for client updates", "enh_check_update"),
             check_item("Play connecting sound", "enh_conn_ing", cfg.audio.play_connecting_sound),
             check_item("Play connected sound", "enh_conn_ed", cfg.audio.play_connected_sound),
             check_item("Play disconnect sound", "enh_disconn", cfg.audio.play_disconnect_sound),
@@ -317,7 +319,7 @@ pub fn build_local_menu_model(
         id if (MENU_CHANNEL_BASE..MENU_CHANNEL_BASE + 32).contains(&id) => {
             let ch_idx = (id - MENU_CHANNEL_BASE) as usize;
             let ch = iface.channels.get(ch_idx)?;
-            let speak_modes = ["Never", "Always", "Active only", "Inactive only"];
+            let speak_modes = ["Never", "Active only", "Inactive only", "Always"];
             let sp_lbl = speak_modes.get((ch.speak_mode as usize).min(3)).unwrap_or(&"Always");
             let snd_lbl = speak_modes.get((ch.sndplay_mode as usize).min(3)).unwrap_or(&"Always");
             let stype_lbl = if ch.sound_type == "notification" {
@@ -551,7 +553,7 @@ impl AppState {
                     show_message_box(
                         &self.window,
                         &v,
-                        &self.speech,
+                        self.dialog_speech(),
                         Rc::new(move |res| {
                             if res == 2 {
                                 {
@@ -717,8 +719,8 @@ impl AppState {
         if let Some(vi) = choice.strip_prefix("vrename:").and_then(|s| s.parse::<usize>().ok()) {
             let cur = self.config.borrow().active_interface().views.get(vi).map(|v| v.name.clone()).unwrap_or_default();
             let s = self.clone();
-            let v = json!({ "title": "Rename view", "message": "View name:", "prompt": cur });
-            show_prompt_dialog(&self.window, &v, &self.speech, Rc::new(move |res| {
+            let v = json!({ "title": "Rename view", "message": "View name:", "value": cur });
+            show_prompt_dialog(&self.window, &v, self.dialog_speech(), Rc::new(move |res| {
                 if let Some(name) = res.filter(|n| !n.trim().is_empty()) {
                     {
                         let mut cfg = s.config.borrow_mut();
@@ -902,8 +904,8 @@ impl AppState {
             // --- Views (1018) ---
             "addview" => {
                 let s = self.clone();
-                let v = json!({ "title": "Add view", "message": "View name:", "prompt": "Custom" });
-                show_prompt_dialog(&self.window, &v, &self.speech, Rc::new(move |res| {
+                let v = json!({ "title": "Add view", "message": "View name:", "value": "Custom" });
+                show_prompt_dialog(&self.window, &v, self.dialog_speech(), Rc::new(move |res| {
                     if let Some(name) = res.filter(|n| !n.trim().is_empty()) {
                         {
                             let mut cfg = s.config.borrow_mut();
@@ -1014,8 +1016,8 @@ impl AppState {
             // --- Profiles ---
             "newProfile" => {
                 let s = self.clone();
-                let v = json!({ "title": "New profile", "message": "Profile name:", "prompt": "" });
-                show_prompt_dialog(&self.window, &v, &self.speech, Rc::new(move |res| {
+                let v = json!({ "title": "New profile", "message": "Profile name:", "value": "" });
+                show_prompt_dialog(&self.window, &v, self.dialog_speech(), Rc::new(move |res| {
                     if let Some(name) = res.filter(|n| !n.trim().is_empty()) {
                         let clean = name.trim().to_string();
                         let mut cfg = s.config.borrow_mut();
@@ -1031,8 +1033,8 @@ impl AppState {
             "renProfile" => {
                 let cur = self.config.borrow().active_profile.clone();
                 let s = self.clone();
-                let v = json!({ "title": "Rename profile", "message": "New name:", "prompt": cur });
-                show_prompt_dialog(&self.window, &v, &self.speech, Rc::new(move |res| {
+                let v = json!({ "title": "Rename profile", "message": "New name:", "value": cur });
+                show_prompt_dialog(&self.window, &v, self.dialog_speech(), Rc::new(move |res| {
                     if let Some(name) = res.filter(|n| !n.trim().is_empty()) {
                         let clean = name.trim().to_string();
                         let mut cfg = s.config.borrow_mut();
@@ -1112,6 +1114,12 @@ impl AppState {
             // --- Client enhancements (1060) ---
             "enh_mainmenu" => {
                 self.toggle_cfg(|c| c.general.prefer_main_menu_on_login = !c.general.prefer_main_menu_on_login);
+            }
+            "enh_auto_update" => {
+                self.toggle_cfg(|c| c.general.auto_check_updates = !c.general.auto_check_updates);
+            }
+            "enh_check_update" => {
+                self.check_for_updates(false);
             }
             "enh_conn_ing" => {
                 self.toggle_cfg(|c| c.audio.play_connecting_sound = !c.audio.play_connecting_sound);
@@ -1265,8 +1273,8 @@ impl AppState {
         on_ok: Rc<dyn Fn(Rc<Self>, String)>,
     ) {
         let s = self.clone();
-        let v = json!({ "title": title, "message": "Enter #RRGGBB color:", "prompt": current });
-        show_prompt_dialog(&self.window, &v, &self.speech, Rc::new(move |res| {
+        let v = json!({ "title": title, "message": "Enter #RRGGBB color:", "value": current });
+        show_prompt_dialog(&self.window, &v, self.dialog_speech(), Rc::new(move |res| {
             if let Some(raw) = res {
                 if let Some(hex) = crate::menu_model::resolve_color_name(&raw) {
                     on_ok(s.clone(), hex);

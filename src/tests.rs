@@ -586,6 +586,125 @@ fn live_sound_objects_speech_gating_and_enhancements() {
 }
 
 #[test]
+fn audit_security_parity_and_self_updater() {
+    use crate::assets::sanitize_rel_path;
+    use crate::config::ChannelConfig;
+    use crate::i18n::amp_to_underscore;
+    use crate::ui::dialogs::{dialog_should_use_prism, is_safe_browser_url};
+    use crate::ui::local_menus::{MENU_CHANNEL_BASE, build_local_menu_model};
+    use crate::updater::{is_newer_version, parse_sha256sums};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    // Path traversal sanitization
+    assert_eq!(sanitize_rel_path("games/test.lua").as_deref(), Some("games/test.lua"));
+    assert_eq!(sanitize_rel_path("../etc/passwd"), None);
+    assert_eq!(sanitize_rel_path("/etc/passwd"), None);
+    assert_eq!(sanitize_rel_path("foo\\..\\bar"), None);
+    assert_eq!(sanitize_rel_path("C:/windows/win.ini"), None);
+    assert_eq!(sanitize_rel_path("bad\0name"), None);
+
+    // AI command injection guards
+    assert!(games_ai::sanitize_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1").is_ok());
+    assert!(games_ai::sanitize_fen("8/8/8/8/8/8/8/8 w - - 0 1\nquit").is_err());
+    assert_eq!(games_ai::sanitize_gtp_color("W").unwrap(), "white");
+    assert!(games_ai::sanitize_gtp_color("white\nquit").is_err());
+    assert_eq!(games_ai::sanitize_gtp_coord("D4").unwrap(), "d4");
+    assert_eq!(games_ai::sanitize_gtp_coord("pass").unwrap(), "pass");
+    assert!(games_ai::sanitize_gtp_coord("D4\nquit").is_err());
+
+    // ampersand preservation before whitespace
+    assert_eq!(amp_to_underscore("Interface & reading options"), "Interface & reading options");
+    assert_eq!(amp_to_underscore("&Connect"), "_Connect");
+    assert_eq!(amp_to_underscore("A && B"), "A & B");
+
+    // Browser URL scheme allowlist & dialog double-speech guard
+    assert!(is_safe_browser_url("https://qcsalon.net/"));
+    assert!(is_safe_browser_url("http://example.com"));
+    assert!(!is_safe_browser_url("file:///etc/passwd"));
+    assert!(!is_safe_browser_url("javascript:alert(1)"));
+    assert!(!dialog_should_use_prism(true, "auto"));
+    assert!(!dialog_should_use_prism(true, "atspi"));
+    assert!(!dialog_should_use_prism(false, "prism"));
+    assert!(dialog_should_use_prism(true, "prism"));
+    assert!(dialog_should_use_prism(true, "both"));
+
+    // SoundSpec preserves URLs containing " fx " when not followed by an fx keyword
+    let url_spec = SoundSpec::parse("https://example.com/audio fx mix.ogg");
+    assert_eq!(url_spec.target, "https://example.com/audio fx mix.ogg");
+    let url_fx = SoundSpec::parse("https://example.com/a.ogg fx vol 50");
+    assert_eq!(url_fx.target, "https://example.com/a.ogg");
+    assert!((url_fx.volume - 0.5).abs() < 0.01);
+
+    // Channel sound focus gating matches speak_mode bitmask
+    let mut ch = ChannelConfig::default();
+    ch.sound = "chat".into();
+    ch.sndplay_mode = 1;
+    assert!(HistoryManager::should_play_sound(&ch, true, false));
+    assert!(!HistoryManager::should_play_sound(&ch, false, false));
+    ch.sndplay_mode = 2;
+    assert!(!HistoryManager::should_play_sound(&ch, true, false));
+    assert!(HistoryManager::should_play_sound(&ch, false, false));
+    ch.sndplay_mode = 3;
+    ch.no_arcade = true;
+    assert!(!HistoryManager::should_play_sound(&ch, true, true));
+
+    // local_menus speak_mode labels match runtime polarity (0=Never, 1=Active only, 2=Inactive only, 3=Always)
+    let mut cfg = Config::default();
+    cfg.active_interface_mut().channels[0].speak_mode = 1;
+    cfg.active_interface_mut().channels[0].sndplay_mode = 2;
+    let tr = Translations::load(&assets_path(), "en");
+    let m = build_local_menu_model(MENU_CHANNEL_BASE, &cfg, &tr, &["Default".into()]).unwrap();
+    assert!(m.items[0].label.ends_with("Active only"), "got {:?}", m.items[0].label);
+    assert!(m.items[1].label.ends_with("Inactive only"), "got {:?}", m.items[1].label);
+
+    // Lua sandbox blocks io/debug/dofile/loadfile/package.loadlib/os.execute & stop hook aborts infinite loop
+    let lua = mlua::Lua::new();
+    crate::lua_engine::sandbox_lua(&lua).unwrap();
+    let blocked: bool = lua
+        .load("return io == nil and debug == nil and dofile == nil and loadfile == nil and package.loadlib == nil and os.execute == nil and os.remove == nil and type(os.time) == 'function'")
+        .eval()
+        .unwrap();
+    assert!(blocked, "Lua sandbox leaked unsafe globals");
+    let bc_rejected: bool = lua
+        .load("local f = load('\\x1bLua'); return f == nil")
+        .eval()
+        .unwrap();
+    assert!(bc_rejected, "Lua sandbox must reject bytecode chunks");
+
+    let stop_flag = Arc::new(AtomicBool::new(true));
+    crate::lua_engine::install_stop_hook(&lua, stop_flag).unwrap();
+    let err = lua.load("local i=0; while true do i=i+1 end").exec().unwrap_err();
+    assert!(err.to_string().contains("__qcgc_stop__"), "unexpected err: {err}");
+
+    // Self-updater semver ordering & SHA256SUMS parsing
+    assert!(is_newer_version("0.1.0-alpha.1", "v0.1.0-alpha.2"));
+    assert!(is_newer_version("v0.1.0-alpha.2", "v0.1.0-beta.1"));
+    assert!(is_newer_version("v0.1.0-beta.1", "v0.1.0"));
+    assert!(is_newer_version("0.1.0", "0.1.1"));
+    assert!(!is_newer_version("0.1.0-alpha.2", "v0.1.0-alpha.2"));
+    assert!(!is_newer_version("0.1.0", "v0.1.0-alpha.9"));
+    let fake_hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let sums = format!("{fake_hash}  qcgc-linux-v0.1.0-alpha.2-linux-x86_64.tar.gz\n");
+    assert_eq!(
+        parse_sha256sums(&sums, "qcgc-linux-v0.1.0-alpha.2-linux-x86_64.tar.gz").as_deref(),
+        Some(fake_hash)
+    );
+    assert_eq!(parse_sha256sums(&sums, "other.tar.gz"), None);
+
+    // Config save_to uses 0o600 permissions on Unix
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = std::env::temp_dir().join(format!("qcgc-perm-test-{}.json", std::process::id()));
+        cfg.save_to(&tmp).unwrap();
+        let mode = std::fs::metadata(&tmp).unwrap().permissions().mode() & 0o777;
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!(mode, 0o600, "config file must be mode 0600");
+    }
+}
+
+#[test]
 #[ignore = "requires network"]
 fn live_auth_tls_handshake_reaches_server() {
     let rt = tokio::runtime::Builder::new_current_thread()

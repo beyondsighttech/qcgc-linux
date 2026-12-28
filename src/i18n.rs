@@ -44,6 +44,9 @@ impl Translations {
         if let Some(map) = load_lang_map(assets_dir, code) {
             self.entries = map;
             self.lang = code.to_string();
+        } else {
+            self.entries = self.fallback.clone();
+            self.lang = "en".to_string();
         }
     }
 
@@ -110,13 +113,20 @@ pub fn amp_to_underscore(s: &str) -> String {
         if c == '_' {
             out.push_str("__");
         } else if c == '&' {
-            if let Some(&next) = chars.peek() {
-                if next == '&' {
+            match chars.peek().copied() {
+                Some('&') => {
                     out.push('&');
                     chars.next();
-                    continue;
                 }
-                out.push('_');
+                Some(next) if next.is_whitespace() => {
+                    out.push('&');
+                }
+                None => {
+                    out.push('&');
+                }
+                Some(_) => {
+                    out.push('_');
+                }
             }
         } else {
             out.push(c);

@@ -19,6 +19,35 @@ pub struct AssetStore {
     gfx_cache: Arc<Mutex<HashMap<String, Option<Vec<u8>>>>>,
 }
 
+/// Validate and normalize a relative archive/file path (rejects absolute paths, `..`, and NUL).
+pub fn sanitize_rel_path(raw: &str) -> Option<String> {
+    if raw.contains('\0') {
+        return None;
+    }
+    let normalized = raw.replace('\\', "/");
+    if normalized.starts_with('/') {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for seg in normalized.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." || seg.contains(':') {
+            return None;
+        }
+        parts.push(seg);
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("/"))
+    }
+}
+
+/// Maximum bytes extracted from any single zip entry (prevents zip-bomb OOM).
+const MAX_ZIP_ENTRY_BYTES: u64 = 32 * 1024 * 1024;
+
 impl AssetStore {
     pub fn discover() -> Self {
         let mut dirs = Vec::new();
@@ -122,16 +151,21 @@ impl AssetStore {
 
     /// Load a file from `games/luaglib.game` or a game archive `games/<game>.game`.
     pub fn load_game_file(&self, archive_base: &str, inner_path: &str, password: Option<&[u8]>) -> Option<Vec<u8>> {
-        let rel_zip = format!("games/{archive_base}.game");
+        let safe_base = sanitize_rel_path(archive_base)?;
+        if safe_base.contains('/') {
+            return None;
+        }
+        let safe_inner = sanitize_rel_path(inner_path)?;
+        let rel_zip = format!("games/{safe_base}.game");
         let pw = password.unwrap_or_else(|| {
-            if archive_base == "luaglib" {
+            if safe_base == "luaglib" {
                 LUAGLIB_ARCHIVE_PASSWORD
             } else {
                 b""
             }
         });
         for dir in &self.root_dirs {
-            let unpacked = dir.join("games").join(archive_base).join(inner_path);
+            let unpacked = dir.join("games").join(&safe_base).join(&safe_inner);
             if unpacked.is_file() {
                 if let Ok(bytes) = std::fs::read(unpacked) {
                     return Some(bytes);
@@ -139,7 +173,7 @@ impl AssetStore {
             }
             let zpath = dir.join(&rel_zip);
             if zpath.is_file() {
-                if let Some(bytes) = read_zip_entry(&zpath, inner_path, pw) {
+                if let Some(bytes) = read_zip_entry(&zpath, &safe_inner, pw) {
                     return Some(bytes);
                 }
             }
@@ -200,11 +234,27 @@ pub fn read_zip_entry(zip_path: &Path, entry_name: &str, password: &[u8]) -> Opt
     let file = File::open(zip_path).ok()?;
     let mut archive = zip::ZipArchive::new(file).ok()?;
     let mut buf = Vec::new();
+    let read_capped = |reader: &mut dyn Read, declared: u64, dst: &mut Vec<u8>| -> bool {
+        if declared > MAX_ZIP_ENTRY_BYTES {
+            log::warn!("Refusing oversized zip entry '{entry_name}' ({declared} bytes)");
+            return false;
+        }
+        dst.reserve(declared.min(1024 * 1024) as usize);
+        if reader.take(MAX_ZIP_ENTRY_BYTES + 1).read_to_end(dst).is_err() {
+            return false;
+        }
+        if dst.len() as u64 > MAX_ZIP_ENTRY_BYTES {
+            log::warn!("Zip entry '{entry_name}' exceeded {MAX_ZIP_ENTRY_BYTES} byte limit");
+            dst.clear();
+            return false;
+        }
+        true
+    };
     if !password.is_empty() {
         let decrypted_ok = match archive.by_name_decrypt(entry_name, password) {
             Ok(mut entry) => {
-                buf.reserve(entry.size() as usize);
-                entry.read_to_end(&mut buf).is_ok()
+                let sz = entry.size();
+                read_capped(&mut entry, sz, &mut buf)
             }
             Err(_) => false,
         };
@@ -214,9 +264,8 @@ pub fn read_zip_entry(zip_path: &Path, entry_name: &str, password: &[u8]) -> Opt
         buf.clear();
     }
     let mut entry = archive.by_name(entry_name).ok()?;
-    buf.reserve(entry.size() as usize);
-    entry.read_to_end(&mut buf).ok()?;
-    Some(buf)
+    let sz = entry.size();
+    read_capped(&mut entry, sz, &mut buf).then_some(buf)
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {

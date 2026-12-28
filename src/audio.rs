@@ -114,8 +114,20 @@ impl SoundSpec {
             };
         }
         let mut spec = Self::default();
-        let (target, fx_part) = if let Some(idx) = trimmed.find(" fx ") {
-            (&trimmed[..idx], &trimmed[idx + 4..])
+        let (target, fx_part) = if let Some(idx) = trimmed.rfind(" fx ") {
+            let after = &trimmed[idx + 4..];
+            let first = after.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+            let is_fx = matches!(
+                first.as_str(),
+                "vol" | "volume" | "pan" | "speed" | "pitch" | "rate"
+                    | "loop" | "looping" | "lpf" | "hpf" | "echo"
+                    | "reverb" | "pos" | "start" | "seek"
+            );
+            if is_fx {
+                (&trimmed[..idx], after)
+            } else {
+                (trimmed, "")
+            }
         } else {
             (trimmed, "")
         };
@@ -761,7 +773,11 @@ impl AudioWorker {
         thread::Builder::new()
             .name("qcgc-audio-fetch".to_string())
             .spawn(move || {
+                use std::io::Read;
+                const MAX_AUDIO_URL_BYTES: usize = 24 * 1024 * 1024;
+                let tls_cfg = crate::protocol::build_rustls_config();
                 let client = reqwest::blocking::Client::builder()
+                    .use_preconfigured_tls((*tls_cfg).clone())
                     .timeout(Duration::from_secs(15))
                     .build()
                     .ok();
@@ -770,8 +786,18 @@ impl AudioWorker {
                 if !resp.status().is_success() {
                     return;
                 }
-                let Ok(bytes) = resp.bytes() else { return };
-                if bytes.len() > 24 * 1024 * 1024 {
+                if resp.content_length().unwrap_or(0) > MAX_AUDIO_URL_BYTES as u64 {
+                    log::warn!("Audio URL exceeds {MAX_AUDIO_URL_BYTES} bytes: {url}");
+                    return;
+                }
+                let mut bytes = Vec::new();
+                if resp
+                    .take(MAX_AUDIO_URL_BYTES as u64 + 1)
+                    .read_to_end(&mut bytes)
+                    .is_err()
+                    || bytes.len() > MAX_AUDIO_URL_BYTES
+                {
+                    log::warn!("Audio URL stream exceeded {MAX_AUDIO_URL_BYTES} bytes: {url}");
                     return;
                 }
                 let ext = url
@@ -983,6 +1009,12 @@ impl AudioWorker {
     }
 
     fn update_config(&mut self, cfg: AudioConfig) {
+        if cfg.notifications.device != cfg.sound.device && cfg.notifications.device != "No sound" {
+            log::debug!("OpenAL shares one device context across buses; notifications use '{}'", cfg.sound.device);
+        }
+        if cfg.streams.device != cfg.sound.device && cfg.streams.device != "No sound" {
+            log::debug!("OpenAL shares one device context across buses; streams use '{}'", cfg.sound.device);
+        }
         let dev_changed = cfg.sound.device != self.current_device;
         let new_dev = cfg.sound.device.clone();
         self.config = cfg;

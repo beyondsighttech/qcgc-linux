@@ -12,9 +12,18 @@ fn main() {
     println!("cargo:rustc-link-search=native={}", prism_lib_dir.display());
     println!("cargo:rustc-link-lib=dylib=prism");
 
-    // Set runtime rpaths so the binary finds libprism.so whether run from target/, installed, or bundled.
-    println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN/lib");
-    println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN/vendor/prism/lib");
-    println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN/../vendor/prism/lib");
-    println!("cargo:rustc-link-arg=-Wl,-rpath,{}", prism_lib_dir.display());
+    // Relative runtime rpaths only (never bake build-machine absolute paths into release binaries).
+    #[cfg(target_os = "linux")]
+    {
+        println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN/lib");
+        println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN/vendor/prism/lib");
+        println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN/../vendor/prism/lib");
+        println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN/../../vendor/prism/lib");
+        println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN/../../../vendor/prism/lib");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/lib");
+        println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/../lib");
+    }
 }

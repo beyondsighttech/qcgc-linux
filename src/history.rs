@@ -249,6 +249,18 @@ impl HistoryManager {
         }
     }
 
+    /// `sndplay_mode & 1` when active, `sndplay_mode & 2` when inactive, suppressed by `no_arcade` in arcade mode.
+    pub fn should_play_sound(ch: &ChannelConfig, window_active: bool, arcade_mode: bool) -> bool {
+        if ch.sound.is_empty() || (arcade_mode && ch.no_arcade) {
+            return false;
+        }
+        if window_active {
+            (ch.sndplay_mode & 1) != 0
+        } else {
+            (ch.sndplay_mode & 2) != 0
+        }
+    }
+
     /// Find the next/previous matching line in the active view (wrapping around).
     pub fn find_in_active(&mut self, query: &str, forward: bool, advance_from_cursor: bool) -> Option<(usize, &HistoryEntry, usize)> {
         let needle = query.trim().to_lowercase();

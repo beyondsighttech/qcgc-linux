@@ -33,9 +33,9 @@ pub struct ChannelConfig {
     /// Display mode: 0=never, 1=if active, 2=if inactive, 3=always (`chf0..3`).
     pub show: u8,
     pub speak: bool,
-    /// Raw Windows QCGC speech mode (`flags & 3`: 0=never, 1=inactive, 2=active, 3=always).
+    /// Raw Windows QCGC speech mode (`flags & 3`: 0=never, 1=active only, 2=inactive only, 3=always).
     pub speak_mode: u8,
-    /// Raw Windows QCGC sound play mode (`(flags >> 2) & 3`).
+    /// Raw Windows QCGC sound play mode (`(flags >> 2) & 3`: 0=never, 1=active only, 2=inactive only, 3=always).
     pub sndplay_mode: u8,
     pub sound: String,
     /// `"normal"` or `"notification"`.
@@ -414,6 +414,8 @@ pub struct GeneralConfig {
     pub allow_multi_instance: bool,
     /// Client enhancement: show lobby main menu (`2800`) on top at login while keeping `2808` in menu stack (`Alt+Shift+M`).
     pub prefer_main_menu_on_login: bool,
+    /// Client enhancement: check GitHub Releases for newer client builds on startup.
+    pub auto_check_updates: bool,
 }
 
 impl Default for GeneralConfig {
@@ -433,6 +435,7 @@ impl Default for GeneralConfig {
             show_message_details: false,
             allow_multi_instance: false,
             prefer_main_menu_on_login: true,
+            auto_check_updates: true,
         }
     }
 }
@@ -603,18 +606,35 @@ impl Config {
     }
 
     pub fn save_to(&self, path: &Path) -> anyhow::Result<()> {
+        use std::io::Write;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let tmp = path.with_extension("json.tmp");
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp = path.with_extension(format!("json.tmp.{}.{nanos}", std::process::id()));
         let data = serde_json::to_string_pretty(self)?;
-        std::fs::write(&tmp, data)?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
         }
-        std::fs::rename(&tmp, path)?;
+        let write_res = opts.open(&tmp).and_then(|mut f| {
+            f.write_all(data.as_bytes())?;
+            f.sync_all()
+        });
+        if let Err(e) = write_res {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+        if let Err(e) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
+        }
         Ok(())
     }
 

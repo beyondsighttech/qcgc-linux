@@ -1,11 +1,16 @@
 //! Built-in AI engines matching `qcgc.exe`:
-//! - Connect4 (alpha-beta minimax)
-//! - Reversi (alpha-beta minimax with positional weights)
-//! - Chess (external UCI engine `stockfish`)
-//! - Go (external GTP engine `gnugo --mode gtp --never-resign`)
+//! - Connect4 (alpha-beta minimax with deadline & exact draw score)
+//! - Reversi (alpha-beta minimax with positional weights & exact endgame disc count diff)
+//! - Chess (external UCI engine `stockfish` / `stockfish.exe`, sanitized + timeout + kill guard)
+//! - Go (external GTP engine `gnugo` / `gnugo.exe`, sanitized + timeout + kill guard)
 
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+const SEARCH_BUDGET: Duration = Duration::from_secs(2);
 
 // ============================================================================
 // Connect 4 (7 columns x 6 rows, alpha-beta search)
@@ -23,8 +28,8 @@ pub fn connect4_best_move(board: &[[u8; C4_COLS]; C4_ROWS], player: u8, depth: u
     let mut best_val = i32::MIN + 1;
     let opp = if player == 1 { 2 } else { 1 };
     let search_depth = depth.clamp(1, 7);
+    let deadline = Instant::now() + SEARCH_BUDGET;
 
-    // Center-first ordering dramatically improves pruning.
     let mut ordered = valid;
     ordered.sort_by_key(|c| (*c as isize - 3).abs());
 
@@ -34,10 +39,13 @@ pub fn connect4_best_move(board: &[[u8; C4_COLS]; C4_ROWS], player: u8, depth: u
             if c4_is_win(&next, row, col, player) {
                 return Some(col);
             }
-            let val = -c4_negamax(&next, search_depth - 1, i32::MIN + 1, i32::MAX - 1, opp);
+            let val = -c4_negamax(&next, search_depth - 1, i32::MIN + 1, i32::MAX - 1, opp, deadline);
             if val > best_val {
                 best_val = val;
                 best_col = col;
+            }
+            if Instant::now() >= deadline {
+                break;
             }
         }
     }
@@ -117,9 +125,19 @@ fn c4_score(b: &[[u8; C4_COLS]; C4_ROWS], player: u8) -> i32 {
     score
 }
 
-fn c4_negamax(b: &[[u8; C4_COLS]; C4_ROWS], depth: u8, mut alpha: i32, beta: i32, player: u8) -> i32 {
+fn c4_negamax(
+    b: &[[u8; C4_COLS]; C4_ROWS],
+    depth: u8,
+    mut alpha: i32,
+    beta: i32,
+    player: u8,
+    deadline: Instant,
+) -> i32 {
     let valid = c4_valid_cols(b);
-    if depth == 0 || valid.is_empty() {
+    if valid.is_empty() {
+        return 0; // Draw
+    }
+    if depth == 0 || Instant::now() >= deadline {
         return c4_score(b, player);
     }
     let opp = if player == 1 { 2 } else { 1 };
@@ -132,7 +150,7 @@ fn c4_negamax(b: &[[u8; C4_COLS]; C4_ROWS], depth: u8, mut alpha: i32, beta: i32
             let val = if c4_is_win(&next, row, col, player) {
                 100_000 + depth as i32
             } else {
-                -c4_negamax(&next, depth - 1, -beta, -alpha, opp)
+                -c4_negamax(&next, depth - 1, -beta, -alpha, opp, deadline)
             };
             if val > best {
                 best = val;
@@ -140,7 +158,7 @@ fn c4_negamax(b: &[[u8; C4_COLS]; C4_ROWS], depth: u8, mut alpha: i32, beta: i32
             if best > alpha {
                 alpha = best;
             }
-            if alpha >= beta {
+            if alpha >= beta || Instant::now() >= deadline {
                 break;
             }
         }
@@ -248,6 +266,21 @@ fn rv_score(b: &[[u8; 8]; 8], player: u8) -> i32 {
     score + mob * 5
 }
 
+fn rv_terminal_score(b: &[[u8; 8]; 8], player: u8) -> i32 {
+    let opp = if player == 1 { 2 } else { 1 };
+    let mut diff = 0i32;
+    for row in b {
+        for &cell in row {
+            if cell == player {
+                diff += 1;
+            } else if cell == opp {
+                diff -= 1;
+            }
+        }
+    }
+    diff * 1000
+}
+
 pub fn reversi_best_move(b: &[[u8; 8]; 8], player: u8, depth: u8) -> Option<(usize, usize)> {
     let moves = reversi_valid_moves(b, player);
     if moves.is_empty() {
@@ -255,42 +288,54 @@ pub fn reversi_best_move(b: &[[u8; 8]; 8], player: u8, depth: u8) -> Option<(usi
     }
     let opp = if player == 1 { 2 } else { 1 };
     let search_depth = depth.clamp(1, 5);
+    let deadline = Instant::now() + SEARCH_BUDGET;
     let mut best_mv = moves[0];
     let mut best_val = i32::MIN + 1;
     for (r, c) in moves {
         let next = rv_apply(b, r, c, player);
-        let val = -rv_negamax(&next, search_depth - 1, i32::MIN + 1, i32::MAX - 1, opp, false);
+        let val = -rv_negamax(&next, search_depth - 1, i32::MIN + 1, i32::MAX - 1, opp, false, deadline);
         if val > best_val {
             best_val = val;
             best_mv = (r, c);
+        }
+        if Instant::now() >= deadline {
+            break;
         }
     }
     Some(best_mv)
 }
 
-fn rv_negamax(b: &[[u8; 8]; 8], depth: u8, mut alpha: i32, beta: i32, player: u8, passed: bool) -> i32 {
-    if depth == 0 {
+fn rv_negamax(
+    b: &[[u8; 8]; 8],
+    depth: u8,
+    mut alpha: i32,
+    beta: i32,
+    player: u8,
+    passed: bool,
+    deadline: Instant,
+) -> i32 {
+    if depth == 0 || Instant::now() >= deadline {
         return rv_score(b, player);
     }
     let opp = if player == 1 { 2 } else { 1 };
     let moves = reversi_valid_moves(b, player);
     if moves.is_empty() {
         if passed {
-            return rv_score(b, player);
+            return rv_terminal_score(b, player);
         }
-        return -rv_negamax(b, depth - 1, -beta, -alpha, opp, true);
+        return -rv_negamax(b, depth - 1, -beta, -alpha, opp, true, deadline);
     }
     let mut best = i32::MIN + 1;
     for (r, c) in moves {
         let next = rv_apply(b, r, c, player);
-        let val = -rv_negamax(&next, depth - 1, -beta, -alpha, opp, false);
+        let val = -rv_negamax(&next, depth - 1, -beta, -alpha, opp, false, deadline);
         if val > best {
             best = val;
         }
         if best > alpha {
             alpha = best;
         }
-        if alpha >= beta {
+        if alpha >= beta || Instant::now() >= deadline {
             break;
         }
     }
@@ -301,77 +346,188 @@ fn rv_negamax(b: &[[u8; 8]; 8], depth: u8, mut alpha: i32, beta: i32, player: u8
 // External Chess (UCI / stockfish) & Go (GTP / gnugo) engine drivers
 // ============================================================================
 
-pub fn chess_uci_best_move(fen: &str, elo: Option<u32>, movetime_ms: u32) -> anyhow::Result<String> {
-    let mut child = Command::new("stockfish")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| anyhow::anyhow!("Failed to launch stockfish (install stockfish package): {e}"))?;
+struct ChildGuard(Child);
 
-    let mut stdin = child.stdin.take().ok_or_else(|| anyhow::anyhow!("no stdin"))?;
-    let stdout = child.stdout.take().ok_or_else(|| anyhow::anyhow!("no stdout"))?;
-    let mut reader = BufReader::new(stdout);
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+pub(crate) fn sanitize_fen(raw: &str) -> anyhow::Result<&str> {
+    let fen = raw.trim();
+    if fen.is_empty() || fen.len() > 256 {
+        anyhow::bail!("Invalid FEN length");
+    }
+    if !fen.bytes().all(|b| matches!(b, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'/' | b' ' | b'-')) {
+        anyhow::bail!("Invalid characters in FEN");
+    }
+    Ok(fen)
+}
+
+pub(crate) fn sanitize_gtp_color(raw: &str) -> anyhow::Result<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "black" | "b" => Ok("black"),
+        "white" | "w" => Ok("white"),
+        _ => anyhow::bail!("Invalid GTP color"),
+    }
+}
+
+pub(crate) fn sanitize_gtp_coord(raw: &str) -> anyhow::Result<String> {
+    let c = raw.trim().to_ascii_lowercase();
+    if c == "pass" {
+        return Ok(c);
+    }
+    let mut chars = c.chars();
+    let Some(col) = chars.next() else {
+        anyhow::bail!("Empty GTP coordinate");
+    };
+    let rest: String = chars.collect();
+    if !matches!(col, 'a'..='t') || rest.is_empty() || rest.len() > 2 || !rest.bytes().all(|b| b.is_ascii_digit()) {
+        anyhow::bail!("Invalid GTP coordinate");
+    }
+    Ok(c)
+}
+
+fn spawn_line_reader(stdout: std::process::ChildStdout) -> mpsc::Receiver<String> {
+    let (tx, rx) = mpsc::channel();
+    thread::Builder::new()
+        .name("qcgc-ai-stdout".into())
+        .spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                if tx.send(std::mem::take(&mut line)).is_err() {
+                    break;
+                }
+            }
+        })
+        .ok();
+    rx
+}
+
+fn stockfish_bin() -> &'static str {
+    if cfg!(windows) { "stockfish.exe" } else { "stockfish" }
+}
+
+fn gnugo_bin() -> &'static str {
+    if cfg!(windows) { "gnugo.exe" } else { "gnugo" }
+}
+
+pub fn chess_uci_best_move(fen: &str, elo: Option<u32>, movetime_ms: u32) -> anyhow::Result<String> {
+    let clean_fen = sanitize_fen(fen)?;
+    let clamped_ms = movetime_ms.clamp(50, 10_000);
+    let mut child = ChildGuard(
+        Command::new(stockfish_bin())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| anyhow::anyhow!("Failed to launch stockfish: {e}"))?,
+    );
+
+    let mut stdin = child.0.stdin.take().ok_or_else(|| anyhow::anyhow!("no stdin"))?;
+    let stdout = child.0.stdout.take().ok_or_else(|| anyhow::anyhow!("no stdout"))?;
+    let rx = spawn_line_reader(stdout);
+
+    let deadline = Instant::now() + Duration::from_millis(clamped_ms as u64 + 4000);
+    let recv_line = |rx: &mpsc::Receiver<String>| -> anyhow::Result<String> {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            anyhow::bail!("UCI engine timed out");
+        }
+        rx.recv_timeout(rem).map_err(|_| anyhow::anyhow!("UCI engine closed or timed out"))
+    };
 
     writeln!(stdin, "uci")?;
     if let Some(e) = elo {
         writeln!(stdin, "setoption name UCI_LimitStrength value true")?;
-        writeln!(stdin, "setoption name UCI_Elo value {e}")?;
+        writeln!(stdin, "setoption name UCI_Elo value {}", e.clamp(1320, 3190))?;
     }
     writeln!(stdin, "isready")?;
-    writeln!(stdin, "position fen {fen}")?;
-    writeln!(stdin, "go movetime {movetime_ms}")?;
     stdin.flush()?;
 
-    let mut line = String::new();
-    let mut best = String::new();
-    while reader.read_line(&mut line)? > 0 {
+    loop {
+        let line = recv_line(&rx)?;
+        if line.trim() == "readyok" {
+            break;
+        }
+    }
+
+    writeln!(stdin, "position fen {clean_fen}")?;
+    writeln!(stdin, "go movetime {clamped_ms}")?;
+    stdin.flush()?;
+
+    let best;
+    loop {
+        let line = recv_line(&rx)?;
         if let Some(rest) = line.strip_prefix("bestmove ") {
             best = rest.split_whitespace().next().unwrap_or("").to_string();
             break;
         }
-        line.clear();
     }
     let _ = writeln!(stdin, "quit");
-    let _ = child.wait();
+    let _ = stdin.flush();
     Ok(best)
 }
 
-pub fn go_gtp_genmove(boardsize: u32, level: u32, color: &str, moves: &[(String, String)]) -> anyhow::Result<String> {
-    let mut child = Command::new("gnugo")
-        .args(["--mode", "gtp", "--never-resign"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| anyhow::anyhow!("Failed to launch gnugo (install gnugo package): {e}"))?;
+pub fn go_gtp_genmove(
+    boardsize: u32,
+    level: u32,
+    color: &str,
+    moves: &[(String, String)],
+) -> anyhow::Result<String> {
+    let clean_color = sanitize_gtp_color(color)?;
+    let size = boardsize.clamp(5, 19);
+    let lvl = level.clamp(1, 10);
+    let mut clean_moves = Vec::with_capacity(moves.len());
+    for (c, coord) in moves {
+        clean_moves.push((sanitize_gtp_color(c)?, sanitize_gtp_coord(coord)?));
+    }
 
-    let mut stdin = child.stdin.take().ok_or_else(|| anyhow::anyhow!("no stdin"))?;
-    let stdout = child.stdout.take().ok_or_else(|| anyhow::anyhow!("no stdout"))?;
-    let mut reader = BufReader::new(stdout);
+    let mut child = ChildGuard(
+        Command::new(gnugo_bin())
+            .args(["--mode", "gtp", "--never-resign"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| anyhow::anyhow!("Failed to launch gnugo: {e}"))?,
+    );
+
+    let mut stdin = child.0.stdin.take().ok_or_else(|| anyhow::anyhow!("no stdin"))?;
+    let stdout = child.0.stdout.take().ok_or_else(|| anyhow::anyhow!("no stdout"))?;
+    let rx = spawn_line_reader(stdout);
+    let deadline = Instant::now() + Duration::from_secs(10);
 
     let mut send_cmd = |cmd: &str| -> anyhow::Result<String> {
         writeln!(stdin, "{cmd}")?;
         stdin.flush()?;
         let mut resp = String::new();
-        let mut buf = String::new();
-        while reader.read_line(&mut buf)? > 0 {
+        loop {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                anyhow::bail!("GTP engine timed out");
+            }
+            let buf = rx
+                .recv_timeout(rem)
+                .map_err(|_| anyhow::anyhow!("GTP engine closed or timed out"))?;
             if buf.trim().is_empty() {
                 break;
             }
             resp.push_str(&buf);
-            buf.clear();
         }
         Ok(resp.trim().trim_start_matches('=').trim().to_string())
     };
 
-    let _ = send_cmd(&format!("boardsize {boardsize}"))?;
-    let _ = send_cmd(&format!("level {level}"))?;
-    for (c, coord) in moves {
+    let _ = send_cmd(&format!("boardsize {size}"))?;
+    let _ = send_cmd(&format!("level {lvl}"))?;
+    for (c, coord) in clean_moves {
         let _ = send_cmd(&format!("play {c} {coord}"))?;
     }
-    let mv = send_cmd(&format!("genmove {color}"))?;
-    let _ = send_cmd("quit");
-    let _ = child.wait();
+    let mv = send_cmd(&format!("genmove {clean_color}"))?;
+    let _ = writeln!(stdin, "quit");
+    let _ = stdin.flush();
     Ok(mv)
 }
