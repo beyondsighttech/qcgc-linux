@@ -75,10 +75,10 @@ User config and logs live in `~/.config/qcgc-linux/` and `~/.local/share/qcgc-li
     - `Menu` / `Shift+F10` / `Ctrl+Shift+O` — open local Settings menu
   - **Client-side enhancements (`Shift+F10` → Client enhancements):**
     - `Alt+Shift+M` — Menu stack switcher (`2800` Main menu ↔ `2808` Playroom actions / local menus)
-    - `Ctrl+F` (`F3` / `Shift+F3` when a query is active) — search History or Menu
+    - `Ctrl+Shift+F` (`F3` / `Shift+F3` when a query is active) — search History or Menu *(leaves `Ctrl+F` free for server Friends list!)*
     - `Alt+U` — jump to next unread view/buffer
     - `Ctrl+Shift+C` — copy active history view
-    - `Ctrl+R` — reconnect when disconnected
+    - `Ctrl+Shift+R` — reconnect when disconnected *(leaves `Ctrl+R` free for server!)*
     - Main menu (`2800`: Create/Join/Options) placed on top at login by default (`prefer_main_menu_on_login`, toggleable)
     - Separate toggles for `connecting`, `connected`, and `disconnect` sounds (`connecting` and `connected` default **OFF**)
     - `Output mode` (`auto`/`prism`/`atspi`/`both`), `Speak menu moves via Prism`, `View debug log`, and `Copy last error`

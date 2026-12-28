@@ -1768,11 +1768,6 @@ impl AppState {
         let v = raw.get("menu").filter(|x| x.is_object()).unwrap_or(raw);
         let id = v.get("id").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
         let prefer_main = self.config.borrow().general.prefer_main_menu_on_login;
-        let in_login_burst = self
-            .connected_at
-            .borrow()
-            .map(|t| t.elapsed().as_secs() < 6)
-            .unwrap_or(false);
         let was_new;
         let is_top;
         {
@@ -1787,13 +1782,13 @@ impl AppState {
             } else {
                 was_new = true;
                 let model = MenuModel::from_json(v);
-                // Client enhancement: qcsalon.net sends 2800 (Main menu) then 2808 (Actions menu) at login.
-                // Place lobby 2808 underneath 2800 so Create/Join/Options is immediately visible (Alt+Shift+M swaps!).
+                // Client enhancement: qcsalon.net sends 2800 (Main menu) then 2808 (Actions/spectator menu)
+                // both at login AND after `closeMenu id=0` when exiting a table.
+                // Place lobby 2808 underneath 2800 so Create/Join/Options stays on top (Alt+Shift+M swaps!).
                 let is_lobby_actions = id == 2808
                     && !model.items.iter().any(|i| i.value == "+10" || i.value == "+113");
                 if prefer_main
                     && !bring_to_top
-                    && in_login_burst
                     && is_lobby_actions
                     && stack.last().map(|m| m.id == 2800).unwrap_or(false)
                 {

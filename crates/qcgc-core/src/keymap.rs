@@ -53,7 +53,7 @@ pub enum AccelAction {
     /// `Ctrl+Shift+Delete` (cmd `0xbbb` / 3003) — clear current view history.
     ClearHistory,
     // --- Client-side enhancements (non-conflicting with the 31 stock QCGC accelerators) ---
-    /// `Ctrl+F` — search in focused pane (History or Menu).
+    /// `Ctrl+Shift+F` — search in focused pane (History or Menu). Leaves `Ctrl+F` free for server Friends list.
     SearchPane,
     /// `F3` — next match in active search.
     SearchNext,
@@ -63,7 +63,7 @@ pub enum AccelAction {
     NextUnreadView,
     /// `Ctrl+Shift+C` — copy active history view.
     CopyActiveView,
-    /// `Ctrl+R` — reconnect when disconnected.
+    /// `Ctrl+Shift+R` — reconnect when disconnected. Leaves `Ctrl+R` free for server.
     Reconnect,
     /// `Alt+Shift+M` — switch between stacked menus (e.g. `2800` Main menu ↔ `2808` Actions).
     SwitchMenuStack,
@@ -219,10 +219,10 @@ pub fn match_accelerator(key: LogicalKey, mods: Modifiers) -> Option<AccelAction
         (false, true, false, LogicalKey::Char('m' | 'M')) => Some(AccelAction::FocusMenu),
         (false, true, false, LogicalKey::Char('c' | 'C')) => Some(AccelAction::FocusChat),
         (true, false, true, LogicalKey::Delete) => Some(AccelAction::ClearHistory),
-        (true, false, false, LogicalKey::Char('f' | 'F')) => Some(AccelAction::SearchPane),
+        (true, false, true, LogicalKey::Char('f' | 'F')) => Some(AccelAction::SearchPane),
         (false, true, false, LogicalKey::Char('u' | 'U')) => Some(AccelAction::NextUnreadView),
         (true, false, true, LogicalKey::Char('c' | 'C')) => Some(AccelAction::CopyActiveView),
-        (true, false, false, LogicalKey::Char('r' | 'R')) => Some(AccelAction::Reconnect),
+        (true, false, true, LogicalKey::Char('r' | 'R')) => Some(AccelAction::Reconnect),
         (false, true, true, LogicalKey::Char('m' | 'M')) => Some(AccelAction::SwitchMenuStack),
         _ => None,
     }

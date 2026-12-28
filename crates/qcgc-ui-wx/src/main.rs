@@ -70,6 +70,91 @@ fn copy_to_clipboard(text: &str) {
     let _ = cb.set_text(text);
 }
 
+/// On Linux (wxGTK3), `wxListBox::SetSelection` calls `gtk_tree_selection_select_iter`
+/// without moving the `GtkTreeView` keyboard cursor, so AT-SPI2 never emits
+/// `active-descendant-changed` / `state-changed:focused` to screen readers (Linda / Orca),
+/// and `set_name` only labels the outer `GtkScrolledWindow` rather than the inner `table`.
+#[cfg(target_os = "linux")]
+mod linux_a11y {
+    use std::ffi::{CString, c_char, c_int, c_void};
+    use std::ptr;
+    use wxdragon::prelude::{ListBox, WxWidget};
+
+    unsafe extern "C" {
+        fn wxd_Window_GetHandle(window: *mut c_void) -> *mut c_void;
+        fn gtk_bin_get_child(bin: *mut c_void) -> *mut c_void;
+        fn gtk_tree_view_get_type() -> usize;
+        fn g_type_check_instance_is_a(instance: *mut c_void, iface_type: usize) -> c_int;
+        fn gtk_tree_path_new_from_indices(first_index: c_int, ...) -> *mut c_void;
+        fn gtk_tree_view_set_cursor(
+            tree_view: *mut c_void,
+            path: *mut c_void,
+            focus_column: *mut c_void,
+            start_editing: c_int,
+        );
+        fn gtk_tree_path_free(path: *mut c_void);
+        fn gtk_widget_get_accessible(widget: *mut c_void) -> *mut c_void;
+        fn atk_object_set_name(accessible: *mut c_void, name: *const c_char);
+    }
+
+    unsafe fn listbox_treeview(list: &ListBox) -> *mut c_void {
+        let wx_ptr = list.handle_ptr() as *mut c_void;
+        if wx_ptr.is_null() {
+            return ptr::null_mut();
+        }
+        let scrolled = unsafe { wxd_Window_GetHandle(wx_ptr) };
+        if scrolled.is_null() {
+            return ptr::null_mut();
+        }
+        let child = unsafe { gtk_bin_get_child(scrolled) };
+        if child.is_null() {
+            return ptr::null_mut();
+        }
+        if unsafe { g_type_check_instance_is_a(child, gtk_tree_view_get_type()) } != 0 {
+            child
+        } else {
+            ptr::null_mut()
+        }
+    }
+
+    pub fn sync_listbox_cursor(list: &ListBox, idx: usize) {
+        unsafe {
+            let tv = listbox_treeview(list);
+            if tv.is_null() {
+                return;
+            }
+            let path = gtk_tree_path_new_from_indices(idx as c_int, -1 as c_int);
+            if !path.is_null() {
+                gtk_tree_view_set_cursor(tv, path, ptr::null_mut(), 0);
+                gtk_tree_path_free(path);
+            }
+        }
+    }
+
+    pub fn set_listbox_accessible_name(list: &ListBox, name: &str) {
+        let Ok(c_name) = CString::new(name) else {
+            return;
+        };
+        unsafe {
+            let tv = listbox_treeview(list);
+            if tv.is_null() {
+                return;
+            }
+            let atk = gtk_widget_get_accessible(tv);
+            if !atk.is_null() {
+                atk_object_set_name(atk, c_name.as_ptr());
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+mod linux_a11y {
+    use wxdragon::prelude::ListBox;
+    pub fn sync_listbox_cursor(_list: &ListBox, _idx: usize) {}
+    pub fn set_listbox_accessible_name(_list: &ListBox, _name: &str) {}
+}
+
 struct AppState {
     config: Rc<RefCell<Config>>,
     tr: Rc<RefCell<Translations>>,
@@ -371,6 +456,14 @@ impl AppState {
         }
     }
 
+    fn select_menu_row(&self, idx: usize) {
+        let was_rebuilding = self.rebuilding_menu.replace(true);
+        self.menu_list.set_selection(idx as u32, true);
+        self.menu_list.ensure_visible(idx as i32);
+        linux_a11y::sync_listbox_cursor(&self.menu_list, idx);
+        self.rebuilding_menu.set(was_rebuilding);
+    }
+
     fn render_menu(&self) {
         self.rebuilding_menu.set(true);
         let top_opt = self.active_menu();
@@ -378,9 +471,11 @@ impl AppState {
         let menu_mnem = tr.get("menulbl");
         let menu_lbl = tr.get_plain("menulbl");
         if let Some(ref model) = top_opt {
-            self.menu_label
-                .set_label(&format!("{menu_mnem} — {}", model.stack_label()));
-            self.menu_list.set_name(&model.stack_label());
+            let full_lbl = format!("{menu_mnem} — {}", model.stack_label());
+            let plain_lbl = format!("{menu_lbl} — {}", model.stack_label());
+            self.menu_label.set_label(&full_lbl);
+            self.menu_list.set_name(&plain_lbl);
+            linux_a11y::set_listbox_accessible_name(&self.menu_list, &plain_lbl);
             let items: Vec<String> = model
                 .items
                 .iter()
@@ -399,10 +494,12 @@ impl AppState {
                 let sel = model.selected.min(model.items.len() - 1);
                 self.menu_list.set_selection(sel as u32, true);
                 self.menu_list.ensure_visible(sel as i32);
+                linux_a11y::sync_listbox_cursor(&self.menu_list, sel);
             }
         } else {
             self.menu_label.set_label(menu_mnem);
             self.menu_list.set_name(&menu_lbl);
+            linux_a11y::set_listbox_accessible_name(&self.menu_list, &menu_lbl);
             self.menu_list.clear();
         }
         self.rebuilding_menu.set(false);
@@ -413,8 +510,7 @@ impl AppState {
         if let Some(m) = self.active_menu() {
             if !m.items.is_empty() {
                 let sel = m.selected.min(m.items.len() - 1);
-                self.menu_list.set_selection(sel as u32, true);
-                self.menu_list.ensure_visible(sel as i32);
+                self.select_menu_row(sel);
             }
         }
     }
@@ -527,10 +623,18 @@ impl AppState {
     }
 
     fn close_menu(&self, id: i32) {
-        if id == -1_000_000_000 {
-            self.menu_stack.borrow_mut().retain(|m| m.is_local);
-        } else {
-            self.menu_stack.borrow_mut().retain(|m| m.id != id);
+        {
+            let mut stack = self.menu_stack.borrow_mut();
+            if id <= -1_000_000_000 {
+                stack.retain(|m| m.is_local);
+            } else if id < 0 {
+                let n = (-id as usize).min(stack.len());
+                for _ in 0..n {
+                    stack.pop();
+                }
+            } else {
+                stack.retain(|m| m.id != id);
+            }
         }
         self.render_menu();
         self.focus_menu_selected();
@@ -1632,8 +1736,7 @@ impl AppState {
                 }
             };
             if let Some(idx) = found {
-                self.menu_list.set_selection(idx as u32, true);
-                self.menu_list.ensure_visible(idx as i32);
+                self.select_menu_row(idx);
                 self.announce_selected_menu_item(true);
             } else {
                 self.audio.play_ui("menubounds");
@@ -2250,7 +2353,6 @@ impl AppState {
         let v = raw.get("menu").filter(|x| x.is_object()).unwrap_or(raw);
         let id = v.get("id").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
         let prefer_main = self.config.borrow().general.prefer_main_menu_on_login;
-        let in_login_burst = self.connected_at.borrow().map(|t| t.elapsed().as_secs() < 6).unwrap_or(false);
         let was_new;
         let is_top;
         {
@@ -2265,10 +2367,11 @@ impl AppState {
             } else {
                 was_new = true;
                 let model = MenuModel::from_json(v);
+                // qcsalon.net sends 2800 (Main menu: Create/Join/Options) then 2808 (Actions/spectator)
+                // both at login AND after `closeMenu id=0` on table exit. Keep 2800 on top!
                 let is_lobby_actions = id == 2808 && !model.items.iter().any(|i| i.value == "+10" || i.value == "+113");
                 if prefer_main
                     && !bring_to_top
-                    && in_login_burst
                     && is_lobby_actions
                     && stack.last().map(|m| m.id == 2800).unwrap_or(false)
                 {
@@ -2711,53 +2814,64 @@ fn main() {
                                     | LogicalKey::NumpadDown
                                     | LogicalKey::NumpadHome
                                     | LogicalKey::NumpadEnd => {
-                                        let (new_idx, hit_bound) = {
-                                            let mut stack = s.menu_stack.borrow_mut();
-                                            if let Some(m) = stack.last_mut() {
-                                                if mods.shift
-                                                    || matches!(
-                                                        lkey,
-                                                        LogicalKey::Home
-                                                            | LogicalKey::End
-                                                            | LogicalKey::NumpadHome
-                                                            | LogicalKey::NumpadEnd
-                                                    )
-                                                {
-                                                    let target = if matches!(
-                                                        lkey,
-                                                        LogicalKey::Up
-                                                            | LogicalKey::Home
-                                                            | LogicalKey::NumpadUp
-                                                            | LogicalKey::NumpadHome
-                                                    ) {
+                                        let is_home_end = mods.shift
+                                            || matches!(
+                                                lkey,
+                                                LogicalKey::Home
+                                                    | LogicalKey::End
+                                                    | LogicalKey::NumpadHome
+                                                    | LogicalKey::NumpadEnd
+                                            );
+                                        let is_up = matches!(
+                                            lkey,
+                                            LogicalKey::Up
+                                                | LogicalKey::Home
+                                                | LogicalKey::NumpadUp
+                                                | LogicalKey::NumpadHome
+                                        );
+                                        let (prev_idx, new_idx, hit_bound, cols, len) = {
+                                            let stack = s.menu_stack.borrow();
+                                            if let Some(m) = stack.last() {
+                                                let mut probe = m.clone();
+                                                let (ni, hb) = if is_home_end {
+                                                    let target = if is_up {
                                                         0
                                                     } else {
-                                                        m.items.len().saturating_sub(1)
+                                                        probe.items.len().saturating_sub(1)
                                                     };
-                                                    m.jump_to(target)
+                                                    probe.jump_to(target)
                                                 } else {
-                                                    let cols = m.columns as isize;
-                                                    let d = if matches!(lkey, LogicalKey::Up | LogicalKey::NumpadUp) {
-                                                        -cols
-                                                    } else {
-                                                        cols
-                                                    };
-                                                    m.move_selection(d)
-                                                }
+                                                    let c = probe.columns as isize;
+                                                    probe.move_selection(if is_up { -c } else { c })
+                                                };
+                                                (m.selected, ni, hb, m.columns, m.items.len())
                                             } else {
-                                                (0, true)
+                                                (0, 0, true, 1, 0)
                                             }
                                         };
                                         if hit_bound {
                                             s.audio.play_ui("menubounds");
-                                        } else {
-                                            s.rebuilding_menu.set(true);
-                                            s.menu_list.set_selection(new_idx as u32, true);
-                                            s.menu_list.ensure_visible(new_idx as i32);
-                                            s.rebuilding_menu.set(false);
-                                            s.audio.play_ui("menumove");
-                                            s.announce_selected_menu_item(false);
+                                            return true;
                                         }
+                                        // Let native GtkTreeView / Win32 ListBox handle normal single-column
+                                        // moves when no divider is skipped so AT-SPI2 / MSAA / UIA emit genuine
+                                        // focus/active-descendant events to Linda, Orca, NVDA, and JAWS!
+                                        let expected_native = if is_home_end {
+                                            if is_up { 0 } else { len.saturating_sub(1) }
+                                        } else if is_up {
+                                            prev_idx.saturating_sub(1)
+                                        } else {
+                                            (prev_idx + 1).min(len.saturating_sub(1))
+                                        };
+                                        if cols == 1 && !mods.shift && new_idx == expected_native {
+                                            return false;
+                                        }
+                                        if let Some(m) = s.menu_stack.borrow_mut().last_mut() {
+                                            m.selected = new_idx;
+                                        }
+                                        s.select_menu_row(new_idx);
+                                        s.audio.play_ui("menumove");
+                                        s.announce_selected_menu_item(false);
                                         return true;
                                     }
                                     LogicalKey::Left
@@ -2780,10 +2894,7 @@ fn main() {
                                         if hit_bound {
                                             s.audio.play_ui("menubounds");
                                         } else {
-                                            s.rebuilding_menu.set(true);
-                                            s.menu_list.set_selection(new_idx as u32, true);
-                                            s.menu_list.ensure_visible(new_idx as i32);
-                                            s.rebuilding_menu.set(false);
+                                            s.select_menu_row(new_idx);
                                             s.audio.play_ui("menumove");
                                             s.announce_selected_menu_item(false);
                                         }
@@ -2824,10 +2935,7 @@ fn main() {
                                         })
                                     };
                                     if let Some(idx) = found {
-                                        s.rebuilding_menu.set(true);
-                                        s.menu_list.set_selection(idx as u32, true);
-                                        s.menu_list.ensure_visible(idx as i32);
-                                        s.rebuilding_menu.set(false);
+                                        s.select_menu_row(idx);
                                         s.announce_selected_menu_item(false);
                                         return true;
                                     }
@@ -2888,6 +2996,12 @@ fn main() {
                                     }
                                     return true;
                                 }
+                            }
+                            // Suppress GTK3 GtkTreeView's built-in `start-interactive-search` popup on Ctrl+F
+                            // when offline or inside local Settings menus (connected server menus already
+                            // forwarded Ctrl+F -> 0x246 Friends list above).
+                            if mods.ctrl && !mods.alt && !mods.shift && lkey == LogicalKey::Char('f') {
+                                return true;
                             }
                         } else if s.connected.get() {
                             // Exact FUN_1400733f0: when menu_stack is EMPTY (e.g. after closeMenu id=0 upon

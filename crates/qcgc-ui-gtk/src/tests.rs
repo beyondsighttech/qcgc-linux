@@ -563,15 +563,17 @@ fn live_sound_objects_speech_gating_and_enhancements() {
     }));
     assert!(m2808_table.stack_label().contains("Table menu"));
 
-    // Non-conflicting enhancement accelerators
+    // Non-conflicting enhancement accelerators (Ctrl+F / Ctrl+R stay free for Playroom server!)
     let ctrl = Modifiers { ctrl: true, ..Default::default() };
     let alt = Modifiers { alt: true, ..Default::default() };
     let cs = Modifiers { ctrl: true, shift: true, ..Default::default() };
     let als = Modifiers { alt: true, shift: true, ..Default::default() };
-    assert_eq!(match_accelerator(LogicalKey::Char('f'), ctrl), Some(AccelAction::SearchPane));
+    assert_eq!(match_accelerator(LogicalKey::Char('f'), ctrl), None);
+    assert_eq!(match_accelerator(LogicalKey::Char('r'), ctrl), None);
+    assert_eq!(match_accelerator(LogicalKey::Char('f'), cs), Some(AccelAction::SearchPane));
     assert_eq!(match_accelerator(LogicalKey::Char('u'), alt), Some(AccelAction::NextUnreadView));
     assert_eq!(match_accelerator(LogicalKey::Char('c'), cs), Some(AccelAction::CopyActiveView));
-    assert_eq!(match_accelerator(LogicalKey::Char('r'), ctrl), Some(AccelAction::Reconnect));
+    assert_eq!(match_accelerator(LogicalKey::Char('r'), cs), Some(AccelAction::Reconnect));
     assert_eq!(match_accelerator(LogicalKey::Char('m'), als), Some(AccelAction::SwitchMenuStack));
 
     // Exact original Windows QCGC window title server key mapping (`02_app_actions_localmenu.c:3727..3759`)

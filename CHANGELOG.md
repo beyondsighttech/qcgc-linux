@@ -4,6 +4,14 @@ All notable changes to `qcgc-linux` (and the shared `qcgc-core` / `qcgc-wx` clie
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use Semantic Versioning (with `-alpha.N` pre-release tags during early testing).
 
+## [0.1.0-alpha.5] - Unreleased
+
+### Fixed
+- **Menu screen-reader announcements on `Up`/`Down`/`Home`/`End` (`crates/qcgc-ui-wx/src/main.rs`):** `wxGTK3`'s `wxListBox::SetSelection` did not move the `GtkTreeView` keyboard focus cursor, so Linda/Orca stayed silent until refocusing. Added `linux_a11y::sync_listbox_cursor` (`gtk_tree_view_set_cursor`), `linux_a11y::set_listbox_accessible_name` (`atk_object_set_name` on the inner `table`), and native arrow pass-through for normal single-column moves (`object:active-descendant-changed` + `state-changed:focused` verified live).
+- **`Ctrl+F` (Friends list) and `Ctrl+R` server shortcut conflicts (`crates/qcgc-core/src/keymap.rs`, `crates/qcgc-core/src/local_menus.rs`):** moved client Search to `Ctrl+Shift+F` and Reconnect to `Ctrl+Shift+R`, leaving `Ctrl+F` (`0x246`, Friends list) and `Ctrl+R` free for `qcsalon.net`. Also suppressed GTK3 `GtkTreeView`'s built-in `start-interactive-search` popup on `Ctrl+F` in offline/local menus.
+- **Main menu (`2800`) vs lobby/spectator menu (`2808`) on table exit (`crates/qcgc-ui-wx/src/main.rs`, `crates/qcgc-ui-gtk/src/ui/mod.rs`):** removed the 6-second `in_login_burst` restriction so `2800` (*Create/Join/Options*) stays on top after `closeMenu id=0` when exiting a table (not only at login); `Alt+Shift+M` still swaps to `2808`.
+- **Negative `closeMenu` stack pops in `qcgc-wx` (`crates/qcgc-ui-wx/src/main.rs`):** synced `close_menu(id < 0)` semantics with `FUN_1405a5d80`.
+
 ## [0.1.0-alpha.4] - 2026-12-28
 
 ### Changed
