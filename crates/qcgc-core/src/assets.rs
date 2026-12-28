@@ -58,6 +58,7 @@ impl AssetStore {
             if let Some(p) = exe.parent() {
                 dirs.push(p.join("assets"));
                 dirs.push(p.join("../../assets"));
+                dirs.push(p.join("../../../assets"));
                 dirs.push(p.to_path_buf());
             }
         }

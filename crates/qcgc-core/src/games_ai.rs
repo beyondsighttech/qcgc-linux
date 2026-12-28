@@ -355,7 +355,7 @@ impl Drop for ChildGuard {
     }
 }
 
-pub(crate) fn sanitize_fen(raw: &str) -> anyhow::Result<&str> {
+pub fn sanitize_fen(raw: &str) -> anyhow::Result<&str> {
     let fen = raw.trim();
     if fen.is_empty() || fen.len() > 256 {
         anyhow::bail!("Invalid FEN length");
@@ -366,7 +366,7 @@ pub(crate) fn sanitize_fen(raw: &str) -> anyhow::Result<&str> {
     Ok(fen)
 }
 
-pub(crate) fn sanitize_gtp_color(raw: &str) -> anyhow::Result<&'static str> {
+pub fn sanitize_gtp_color(raw: &str) -> anyhow::Result<&'static str> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "black" | "b" => Ok("black"),
         "white" | "w" => Ok("white"),
@@ -374,7 +374,7 @@ pub(crate) fn sanitize_gtp_color(raw: &str) -> anyhow::Result<&'static str> {
     }
 }
 
-pub(crate) fn sanitize_gtp_coord(raw: &str) -> anyhow::Result<String> {
+pub fn sanitize_gtp_coord(raw: &str) -> anyhow::Result<String> {
     let c = raw.trim().to_ascii_lowercase();
     if c == "pass" {
         return Ok(c);

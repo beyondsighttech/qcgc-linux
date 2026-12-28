@@ -934,7 +934,7 @@ async fn fetch_auth_token(
     }
 
     let url = format!("https://qcsalon.net/{}/auth", creds.lang);
-    let osu = read_linux_os_string();
+    let osu = read_os_string();
     let hds = read_machine_id_hash();
     let body = format!(
         "login={}&password={}&lang={}&mac=0&srn={}&srv={}&hds={}&osu={}&bit=64",
@@ -1007,8 +1007,8 @@ async fn fetch_auth_token(
 /// Parse PEM-encoded public intermediate certificates bundled from `game.qcsalon.net:1443`
 /// (`Let's Encrypt YR1` and `ISRG Root YR`). `qcsalon.net:443` omits these intermediates on Apache,
 /// which Windows SChannel resolves via AIA, while Linux `rustls`/`curl` reject with UnknownIssuer.
-pub(crate) fn load_qcsalon_intermediates() -> Vec<rustls::pki_types::CertificateDer<'static>> {
-    const PEM: &str = include_str!("../vendor/tls/qcsalon_intermediates.pem");
+pub fn load_qcsalon_intermediates() -> Vec<rustls::pki_types::CertificateDer<'static>> {
+    const PEM: &str = include_str!("../../../vendor/tls/qcsalon_intermediates.pem");
     let mut certs = Vec::new();
     let mut in_cert = false;
     let mut b64 = String::new();
@@ -1095,7 +1095,7 @@ impl rustls::client::danger::ServerCertVerifier for QcgcCertVerifier {
     }
 }
 
-pub(crate) fn build_rustls_config() -> Arc<rustls::ClientConfig> {
+pub fn build_rustls_config() -> Arc<rustls::ClientConfig> {
     let mut root_store = rustls::RootCertStore::empty();
     root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     #[allow(deprecated)]
@@ -1482,21 +1482,34 @@ fn summarize_frame(raw: &str) -> String {
     format!("text={head:?} ({} bytes)", raw.len())
 }
 
-fn read_linux_os_string() -> String {
-    if let Ok(os_release) = std::fs::read_to_string("/etc/os-release") {
-        for line in os_release.lines() {
-            if let Some(val) = line.strip_prefix("PRETTY_NAME=") {
-                return val.trim_matches('"').to_string();
+fn read_os_string() -> String {
+    #[cfg(target_os = "windows")]
+    {
+        return "Windows".to_string();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return "macOS".to_string();
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        if let Ok(os_release) = std::fs::read_to_string("/etc/os-release") {
+            for line in os_release.lines() {
+                if let Some(val) = line.strip_prefix("PRETTY_NAME=") {
+                    return val.trim_matches('"').to_string();
+                }
             }
         }
+        "Linux".to_string()
     }
-    "Linux".to_string()
 }
 
 fn read_machine_id_hash() -> String {
     use sha2::{Digest, Sha256};
     let raw = std::fs::read_to_string("/etc/machine-id")
         .or_else(|_| std::fs::read_to_string("/var/lib/dbus/machine-id"))
+        .or_else(|_| std::env::var("COMPUTERNAME"))
+        .or_else(|_| std::env::var("HOSTNAME"))
         .unwrap_or_default();
     if raw.trim().is_empty() {
         return String::new();

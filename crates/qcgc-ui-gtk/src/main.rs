@@ -2,19 +2,12 @@
 //! Built in Rust with GTK4 + AT-SPI2 accessibility, Prism speech/braille (`ethindp/prism`),
 //! OpenAL/Symphonia 3-bus audio, full QCGC WebSocket protocol, AI engines, and Lua 5.4 runtime.
 
-mod assets;
-mod audio;
-mod config;
-mod games_ai;
-mod history;
-mod i18n;
-mod keymap;
-mod lua_engine;
-mod menu_model;
-mod protocol;
-mod speech;
+pub use qcgc_core::{
+    assets, audio, config, games_ai, history, i18n, keymap, lua_engine, menu_model, protocol,
+    speech, updater,
+};
+
 mod ui;
-mod updater;
 
 #[cfg(test)]
 mod tests;

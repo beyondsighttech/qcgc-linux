@@ -1636,7 +1636,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "qcgc-linux"
+name = "qcgc-core"
 version = "0.1.0-alpha.2"
 dependencies = [
  "aes",
@@ -1645,12 +1645,9 @@ dependencies = [
  "chrono",
  "crc32fast",
  "dirs",
- "env_logger",
  "futures-util",
- "gtk4",
  "hex",
  "http",
- "libc",
  "libloading",
  "log",
  "md-5",
@@ -1670,6 +1667,22 @@ dependencies = [
  "urlencoding",
  "webpki-roots 0.26.11",
  "zip",
+]
+
+[[package]]
+name = "qcgc-linux"
+version = "0.1.0-alpha.2"
+dependencies = [
+ "base64 0.22.1",
+ "env_logger",
+ "gtk4",
+ "libc",
+ "log",
+ "mlua",
+ "qcgc-core",
+ "reqwest",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

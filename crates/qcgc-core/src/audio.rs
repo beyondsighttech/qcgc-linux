@@ -498,10 +498,22 @@ struct OpenAlApi {
 
 impl OpenAlApi {
     fn load() -> Option<Self> {
+        #[cfg(target_os = "windows")]
+        let candidates = ["openal32.dll", "soft_oal.dll"];
+        #[cfg(target_os = "macos")]
+        let candidates = ["/System/Library/Frameworks/OpenAL.framework/OpenAL", "libopenal.dylib"];
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        let candidates = ["libopenal.so.1", "libopenal.so"];
+
         unsafe {
-            let lib = Library::new("libopenal.so.1")
-                .or_else(|_| Library::new("libopenal.so"))
-                .ok()?;
+            let mut found = None;
+            for name in candidates {
+                if let Ok(lib) = Library::new(name) {
+                    found = Some(lib);
+                    break;
+                }
+            }
+            let lib = found?;
 
             macro_rules! sym {
                 ($name:literal, $ty:ty) => {{

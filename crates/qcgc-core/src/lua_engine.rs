@@ -143,7 +143,7 @@ impl Drop for LuaGameHost {
 }
 
 /// Remove dangerous Lua stdlib globals and restrict `load()` to text mode only (no bytecode).
-pub(crate) fn sandbox_lua(lua: &Lua) -> LuaResult<()> {
+pub fn sandbox_lua(lua: &Lua) -> LuaResult<()> {
     let g = lua.globals();
     // Strip filesystem, debug, and arbitrary file-loading primitives.
     g.set("io", LuaValue::Nil)?;
@@ -188,7 +188,7 @@ pub(crate) fn sandbox_lua(lua: &Lua) -> LuaResult<()> {
 }
 
 /// Install an instruction hook that aborts Lua execution when `stop_flag` is set.
-pub(crate) fn install_stop_hook(lua: &Lua, stop_flag: Arc<AtomicBool>) -> LuaResult<()> {
+pub fn install_stop_hook(lua: &Lua, stop_flag: Arc<AtomicBool>) -> LuaResult<()> {
     lua.set_hook(
         HookTriggers::new().every_nth_instruction(10_000),
         move |_lua, _debug| {

@@ -19,7 +19,7 @@ use serde_json::json;
 use std::path::PathBuf;
 
 fn assets_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets")
 }
 
 #[test]
@@ -685,9 +685,16 @@ fn audit_security_parity_and_self_updater() {
     assert!(!is_newer_version("0.1.0-alpha.2", "v0.1.0-alpha.2"));
     assert!(!is_newer_version("0.1.0", "v0.1.0-alpha.9"));
     let fake_hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    let sums = format!("{fake_hash}  qcgc-linux-v0.1.0-alpha.2-linux-x86_64.tar.gz\n");
+    let sums = format!(
+        "{fake_hash}  qcgc-linux-v0.1.0-alpha.2-linux-x86_64.tar.gz\n{fake_hash}  qcgc-linux_0.1.0~alpha.2-1_amd64.deb\n"
+    );
     assert_eq!(
         parse_sha256sums(&sums, "qcgc-linux-v0.1.0-alpha.2-linux-x86_64.tar.gz").as_deref(),
+        Some(fake_hash)
+    );
+    // GitHub Releases sanitizes '~' -> '.' in uploaded .deb names.
+    assert_eq!(
+        parse_sha256sums(&sums, "qcgc-linux_0.1.0.alpha.2-1_amd64.deb").as_deref(),
         Some(fake_hash)
     );
     assert_eq!(parse_sha256sums(&sums, "other.tar.gz"), None);

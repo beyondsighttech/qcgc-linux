@@ -296,14 +296,17 @@ pub fn is_newer_version(current: &str, candidate: &str) -> bool {
 }
 
 pub fn parse_sha256sums(text: &str, asset_name: &str) -> Option<String> {
+    let norm = |s: &str| s.replace('~', ".");
+    let want_norm = norm(asset_name);
     for line in text.lines() {
         let mut parts = line.split_whitespace();
         let hash = parts.next()?;
         let name = parts.next()?.trim_start_matches('*');
         let base = name.rsplit('/').next().unwrap_or(name);
+        // Normalize '~' <-> '.' because GitHub Releases rewrites '~' in uploaded .deb filenames to '.'.
         if hash.len() == 64
             && hash.bytes().all(|b| b.is_ascii_hexdigit())
-            && (name == asset_name || base == asset_name)
+            && (name == asset_name || base == asset_name || norm(base) == want_norm)
         {
             return Some(hash.to_ascii_lowercase());
         }

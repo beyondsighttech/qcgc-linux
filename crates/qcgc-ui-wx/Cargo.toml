@@ -1,0 +1,17 @@
+[package]
+name = "qcgc-ui-wx"
+version = "0.1.0-alpha.2"
+edition = "2024"
+license = "MIT"
+description = "Cross-platform wxDragon (wxWidgets) client PoC for QuentinC's Playroom (Windows + Linux + macOS)"
+
+[[bin]]
+name = "qcgc-wx"
+path = "src/main.rs"
+
+[dependencies]
+qcgc-core = { path = "../qcgc-core" }
+wxdragon = "0.9.25"
+tokio = { version = "1", features = ["sync"] }
+log = "0.4"
+env_logger = "0.11"
