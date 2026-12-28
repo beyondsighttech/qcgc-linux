@@ -59,12 +59,17 @@ impl AssetStore {
                 dirs.push(p.join("assets"));
                 dirs.push(p.join("../../assets"));
                 dirs.push(p.join("../../../assets"));
-                dirs.push(p.to_path_buf());
+                dirs.push(p.join("../../../../assets"));
             }
         }
         dirs.push(PathBuf::from("assets"));
         dirs.push(PathBuf::from("/opt/qcgc-linux/assets"));
         dirs.push(PathBuf::from("/usr/share/qcgc-linux/assets"));
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(p) = exe.parent() {
+                dirs.push(p.to_path_buf());
+            }
+        }
         dirs.push(crate::config::Config::data_dir());
         dirs.retain(|p| p.exists());
 
@@ -85,7 +90,9 @@ impl AssetStore {
 
     pub fn primary_dir(&self) -> PathBuf {
         self.root_dirs
-            .first()
+            .iter()
+            .find(|d| d.join("lang").is_dir() || d.join("sounds.dat").is_file())
+            .or_else(|| self.root_dirs.first())
             .cloned()
             .unwrap_or_else(|| PathBuf::from("assets"))
     }

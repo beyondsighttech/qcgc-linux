@@ -418,6 +418,7 @@ pub fn show_prompt_number_dialog(parent: &Frame, v: &Value, speech: Option<&Spee
     let spin = SpinCtrl::builder(&dlg)
         .with_range(min, max)
         .with_initial_value(val)
+        .with_style(SpinCtrlStyle::Default | SpinCtrlStyle::ProcessEnter)
         .build();
     root.add(&spin, 0, SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right, 10);
 
@@ -432,6 +433,26 @@ pub fn show_prompt_number_dialog(parent: &Frame, v: &Value, speech: Option<&Spee
     ok.on_click(move |_| d1.end_modal(ID_OK));
     let d2 = dlg.clone();
     cancel.on_click(move |_| d2.end_modal(ID_CANCEL));
+    {
+        use wxdragon::keycode::{WXK_ESCAPE, WXK_NUMPAD_ENTER, WXK_RETURN};
+        let d3 = dlg.clone();
+        dlg.on_char_hook(move |ev| {
+            let WindowEventData::Keyboard(kev) = ev else {
+                return;
+            };
+            match kev.get_key_code().unwrap_or(0) {
+                WXK_RETURN | WXK_NUMPAD_ENTER => {
+                    kev.event.skip(false);
+                    d3.end_modal(ID_OK);
+                }
+                WXK_ESCAPE => {
+                    kev.event.skip(false);
+                    d3.end_modal(ID_CANCEL);
+                }
+                _ => kev.event.skip(true),
+            }
+        });
+    }
 
     dlg.set_escape_id(ID_CANCEL);
     dlg.set_affirmative_id(ID_OK);

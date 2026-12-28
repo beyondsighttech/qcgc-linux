@@ -16,7 +16,8 @@ use base64::Engine as _;
 use qcgc_core::assets::{AssetStore, sanitize_rel_path, sha256_hex};
 use qcgc_core::audio::{AudioBus, AudioEngine};
 use qcgc_core::config::{
-    CHANNEL_COLORS_DARK, CHANNEL_COLORS_LIGHT, ColorScheme, Config, InterfaceConfig, ViewConfig,
+    CHANNEL_COLORS_DARK, CHANNEL_COLORS_LIGHT, ColorScheme, Config, InterfaceConfig,
+    PREDEF_COLORS_DARK, PREDEF_COLORS_LIGHT, ViewConfig,
 };
 use qcgc_core::games_ai;
 use qcgc_core::history::{CursorMove, HistoryManager, extract_first_url};
@@ -93,6 +94,12 @@ struct AppState {
     search_in_menu: Cell<bool>,
     current_server_label: RefCell<String>,
     allow_quit: Cell<bool>,
+    rendered_view_idx: Cell<Option<usize>>,
+    rendered_count: Cell<usize>,
+    rendered_first_text: RefCell<String>,
+    rendered_disable_colors: Cell<bool>,
+    theme_rev: Cell<u64>,
+    rendered_theme_rev: Cell<u64>,
 
     // Native wxWidgets controls matching FUN_1400665c0 hierarchy
     frame: Frame,
@@ -217,6 +224,7 @@ impl AppState {
         self.chat_label.set_label(tr.get("chat"));
         self.chat_ctrl.set_name(&tr.get_plain("chat"));
         drop(tr);
+        self.theme_rev.set(self.theme_rev.get().wrapping_add(1));
 
         let sz = (iface.font.size.max(8)) as i32;
         let font = Font::builder()
@@ -230,21 +238,65 @@ impl AppState {
         }
     }
 
+    fn tr_view_name(&self, raw: &str) -> String {
+        let tr = self.tr.borrow();
+        let clean = raw.strip_prefix('$').unwrap_or(raw);
+        let translated = tr.get_plain(clean);
+        if translated.is_empty() || translated == clean {
+            clean.to_string()
+        } else {
+            translated
+        }
+    }
+
+    fn line_char_offset(view: &qcgc_core::history::ViewState, line_idx: usize) -> i64 {
+        let mut off: i64 = 0;
+        for (i, e) in view.entries.iter().take(line_idx).enumerate() {
+            if i > 0 {
+                off += 1;
+            }
+            off += e.display_text.chars().count() as i64;
+        }
+        if line_idx > 0 && !view.entries.is_empty() {
+            off += 1;
+        }
+        off
+    }
+
+    fn apply_entry_style(&self, offset: i64, entry: &qcgc_core::history::HistoryEntry) {
+        let len = entry.display_text.chars().count() as i64;
+        if len <= 0 {
+            return;
+        }
+        let mut attr = TextAttr::new();
+        if !entry.color.is_empty() {
+            attr.set_text_colour(parse_hex_colour(&entry.color, Colour::new(0, 0, 0, 255)));
+        }
+        if entry.bold {
+            attr.set_font_weight(FontWeight::Bold);
+        }
+        if entry.italic {
+            attr.set_font_style(FontStyle::Italic);
+        }
+        if entry.underline {
+            attr.set_font_underlined(true);
+        }
+        if entry.strikeout {
+            attr.set_font_strikethrough(true);
+        }
+        self.history_ctrl.set_style(offset, offset + len, &attr);
+    }
+
     fn render_history(&self) {
         let hist = self.history.borrow();
         let Some(view) = hist.active() else {
             return;
         };
+        let active_idx = hist.active_view;
+        let vname = self.tr_view_name(&view.config.name);
         let tr = self.tr.borrow();
         let hist_mnem = tr.get("history");
         let hist_lbl = tr.get_plain("history");
-        let clean = view.config.name.strip_prefix('$').unwrap_or(&view.config.name);
-        let translated = tr.get_plain(clean);
-        let vname = if translated.is_empty() || translated == clean {
-            clean.to_string()
-        } else {
-            translated
-        };
         let unread = if view.unread > 0 {
             format!(" ({})", view.unread)
         } else {
@@ -256,53 +308,64 @@ impl AppState {
         drop(tr);
 
         let disable_colors = self.config.borrow().active_interface().disable_rtf_colors;
-        let full_text: String = view
+        let theme_rev = self.theme_rev.get();
+        let prev_count = self.rendered_count.get();
+        let cur_first = view
             .entries
-            .iter()
+            .first()
             .map(|e| e.display_text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        self.history_ctrl.change_value(&full_text);
+            .unwrap_or("");
+        let can_append = self.rendered_view_idx.get() == Some(active_idx)
+            && self.rendered_disable_colors.get() == disable_colors
+            && self.rendered_count.get() > 0
+            && view.entries.len() > prev_count
+            && self.rendered_first_text.borrow().as_str() == cur_first
+            && self.rendered_theme_rev.get() == theme_rev
+            && self.history_ctrl.get_last_position() > 0;
 
-        if !disable_colors {
-            let mut offset: i64 = 0;
-            for (i, entry) in view.entries.iter().enumerate() {
-                if i > 0 {
-                    offset += 1;
+        if can_append {
+            let mut offset = Self::line_char_offset(view, prev_count);
+            for (rel, entry) in view.entries[prev_count..].iter().enumerate() {
+                if prev_count + rel > 0 {
+                    self.history_ctrl.append_text("\n");
                 }
-                let len = entry.display_text.chars().count() as i64;
-                if len > 0 {
-                    let mut attr = TextAttr::new();
-                    if !entry.color.is_empty() {
-                        attr.set_text_colour(parse_hex_colour(
-                            &entry.color,
-                            Colour::new(0, 0, 0, 255),
-                        ));
-                    }
-                    if entry.bold {
-                        attr.set_font_weight(FontWeight::Bold);
-                    }
-                    if entry.italic {
-                        attr.set_font_style(FontStyle::Italic);
-                    }
-                    if entry.underline {
-                        attr.set_font_underlined(true);
-                    }
-                    if entry.strikeout {
-                        attr.set_font_strikethrough(true);
-                    }
-                    self.history_ctrl.set_style(offset, offset + len, &attr);
+                self.history_ctrl.append_text(&entry.display_text);
+                if !disable_colors {
+                    self.apply_entry_style(offset, entry);
                 }
-                offset += len;
+                offset += entry.display_text.chars().count() as i64 + 1;
+            }
+        } else {
+            let full_text: String = view
+                .entries
+                .iter()
+                .map(|e| e.display_text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            self.history_ctrl.change_value(&full_text);
+
+            if !disable_colors {
+                let mut offset: i64 = 0;
+                for (i, entry) in view.entries.iter().enumerate() {
+                    if i > 0 {
+                        offset += 1;
+                    }
+                    self.apply_entry_style(offset, entry);
+                    offset += entry.display_text.chars().count() as i64;
+                }
             }
         }
 
+        self.rendered_view_idx.set(Some(active_idx));
+        self.rendered_count.set(view.entries.len());
+        *self.rendered_first_text.borrow_mut() = cur_first.to_string();
+        self.rendered_disable_colors.set(disable_colors);
+        self.rendered_theme_rev.set(theme_rev);
+
         if !view.entries.is_empty() {
-            let line_idx = view.cursor.min(view.entries.len() - 1) as i64;
-            let pos = self.history_ctrl.xy_to_position(0, line_idx);
-            if pos >= 0 {
-                self.history_ctrl.set_insertion_point(pos);
-            }
+            let line_idx = view.cursor.min(view.entries.len() - 1);
+            let pos = Self::line_char_offset(view, line_idx);
+            self.history_ctrl.set_insertion_point(pos);
         }
     }
 
@@ -897,8 +960,27 @@ impl AppState {
             self.config.borrow_mut().general.locale = code.to_string();
             let _ = self.config.borrow().save();
             self.update_title();
+            self.apply_theme();
             self.render_history();
             self.refresh_top_local_menu();
+            return;
+        }
+        if let Some(idx_s) = choice.strip_prefix("predefcol:") {
+            let Ok(idx) = idx_s.parse::<usize>() else { return };
+            let dark = self.config.borrow().effective_theme_is_dark();
+            let cur = if dark {
+                PREDEF_COLORS_DARK[idx.min(PREDEF_COLORS_DARK.len() - 1)]
+            } else {
+                PREDEF_COLORS_LIGHT[idx.min(PREDEF_COLORS_LIGHT.len() - 1)]
+            };
+            let v = json!({ "title": "Color (e.g. #ff0000)", "message": "Enter #RRGGBB color:", "value": cur });
+            if let Some(raw) = show_prompt_dialog(&self.frame, &v, self.dialog_speech()) {
+                if resolve_color_name(&raw).is_some() {
+                    self.push_system_message(
+                        "Per-index palette colors are applied dynamically from the active theme.",
+                    );
+                }
+            }
             return;
         }
         if let Some(prof) = choice.strip_prefix("prof:") {
@@ -1055,6 +1137,7 @@ impl AppState {
                         let v = json!({ "title": "Channel text color", "message": "Enter #RRGGBB:", "value": cur });
                         if let Some(raw) = show_prompt_dialog(&self.frame, &v, self.dialog_speech()) {
                             if let Some(hex) = resolve_color_name(&raw) {
+                                self.theme_rev.set(self.theme_rev.get().wrapping_add(1));
                                 self.toggle_ch(ci, |ch| ch.text_color = hex);
                             }
                         }
@@ -1075,6 +1158,22 @@ impl AppState {
                 self.toggle_cfg(|c| c.userlog.enabled = !c.userlog.enabled);
                 self.history.borrow_mut().sync_config(&self.config.borrow());
             }
+            "logfolder" => {
+                let cur = self.config.borrow().effective_log_dir().display().to_string();
+                let dlg = DirDialog::builder(&self.frame, "Select log folder", &cur)
+                    .with_style(DirDialogStyle::Default.bits() | DirDialogStyle::MustExist.bits())
+                    .build();
+                if dlg.show_modal() == ID_OK {
+                    if let Some(path) = dlg.get_path() {
+                        let mut cfg = self.config.borrow_mut();
+                        cfg.userlog.dir = path;
+                        let _ = cfg.save();
+                        self.history.borrow_mut().sync_config(&cfg);
+                        drop(cfg);
+                        self.refresh_top_local_menu();
+                    }
+                }
+            }
             "soundvolume" => self.adjust_vol(0, 5.0),
             "notifvolume" => self.adjust_vol(1, 5.0),
             "streamsvolume" => self.adjust_vol(2, 5.0),
@@ -1084,12 +1183,16 @@ impl AppState {
             "duke" => {
                 let aud = {
                     let mut c = self.config.borrow_mut();
-                    c.audio.sound.duck_in_arcade = !c.audio.sound.duck_in_arcade;
+                    let next = !c.audio.sound.duck_in_arcade;
+                    c.audio.sound.duck_in_arcade = next;
+                    c.audio.notifications.duck_in_arcade = next;
+                    c.audio.streams.duck_in_arcade = next;
                     let _ = c.save();
                     c.audio.clone()
                 };
                 self.audio.update_config(aud);
                 self.refresh_top_local_menu();
+                self.announce_selected_menu_item(false);
             }
             "interfaceSounds" => {
                 let aud = {
@@ -1100,22 +1203,97 @@ impl AppState {
                 };
                 self.audio.update_config(aud);
                 self.refresh_top_local_menu();
+                self.announce_selected_menu_item(false);
             }
+            "usedsound" => self.toggle_cfg(|c| c.audio.use_direct_sound = !c.audio.use_direct_sound),
             "profile" => self.push_local_menu(MENU_PROFILES),
             "channels" => self.push_local_menu(MENU_CHANNELS),
             "views" => self.push_local_menu(MENU_VIEWS),
             "colours" => self.push_local_menu(MENU_COLOURS),
+            "font" => {
+                let dlg = FontDialog::builder(&self.frame)
+                    .with_title("Choose font")
+                    .build();
+                if dlg.show_modal() == ID_OK {
+                    if let Some(font) = dlg.get_font() {
+                        let face = font.get_face_name();
+                        let size = font.get_point_size().max(8) as u32;
+                        {
+                            let mut cfg = self.config.borrow_mut();
+                            let iface = cfg.active_interface_mut();
+                            if !face.is_empty() {
+                                iface.font.face = face;
+                            }
+                            iface.font.size = size;
+                            let _ = cfg.save();
+                        }
+                        self.apply_theme();
+                        self.refresh_top_local_menu();
+                    }
+                }
+            }
             "visualTheme" => {
-                self.toggle_cfg(|c| {
+                {
+                    let mut c = self.config.borrow_mut();
                     let next = match c.active_interface().theme.as_str() {
                         "auto" => "light",
                         "light" => "dark",
                         "dark" => "classic",
                         _ => "auto",
                     };
-                    c.active_interface_mut().theme = next.into();
-                });
+                    let iface = c.active_interface_mut();
+                    iface.theme = next.into();
+                    iface.colours = if next == "dark" { ColorScheme::dark() } else { ColorScheme::light() };
+                    let _ = c.save();
+                }
                 self.apply_theme();
+                self.render_history();
+                self.refresh_top_local_menu();
+                self.announce_selected_menu_item(false);
+            }
+            "usetooltips" => self.toggle_cfg(|c| c.general.tooltips_on = !c.general.tooltips_on),
+            "tooltipdelay" => self.toggle_cfg(|c| {
+                let next = c.general.tooltip_delay_sec + 0.1;
+                c.general.tooltip_delay_sec = if next > 5.0 { 0.2 } else { (next * 10.0).round() / 10.0 };
+            }),
+            "usesaytooltips" => self.toggle_cfg(|c| c.general.say_menu_tooltips = !c.general.say_menu_tooltips),
+            "saytooltipdelay" => self.toggle_cfg(|c| {
+                let next = c.general.say_tooltip_delay_sec + 0.1;
+                c.general.say_tooltip_delay_sec = if next > 5.0 { 0.2 } else { (next * 10.0).round() / 10.0 };
+            }),
+            "usewebview" => self.toggle_cfg(|c| c.general.use_webview = !c.general.use_webview),
+            "fgcolor" | "bgcolor" | "fgselcolor" | "bgselcolor" | "grayedcolor" => {
+                let (title, cur) = {
+                    let cfg = self.config.borrow();
+                    let cols = &cfg.active_interface().colours;
+                    match choice {
+                        "fgcolor" => ("Text color (#RRGGBB)", cols.fg_color.clone()),
+                        "bgcolor" => ("Background color (#RRGGBB)", cols.bg_color.clone()),
+                        "fgselcolor" => ("Selected text color (#RRGGBB)", cols.fg_sel_color.clone()),
+                        "bgselcolor" => ("Selected background color (#RRGGBB)", cols.bg_sel_color.clone()),
+                        _ => ("Disabled text color (#RRGGBB)", cols.grayed_color.clone()),
+                    }
+                };
+                let v = json!({ "title": title, "message": "Enter #RRGGBB color:", "value": cur });
+                if let Some(raw) = show_prompt_dialog(&self.frame, &v, self.dialog_speech()) {
+                    if let Some(hex) = resolve_color_name(&raw) {
+                        {
+                            let mut cfg = self.config.borrow_mut();
+                            let cols = &mut cfg.active_interface_mut().colours;
+                            match choice {
+                                "fgcolor" => cols.fg_color = hex,
+                                "bgcolor" => cols.bg_color = hex,
+                                "fgselcolor" => cols.fg_sel_color = hex,
+                                "bgselcolor" => cols.bg_sel_color = hex,
+                                _ => cols.grayed_color = hex,
+                            }
+                            let _ = cfg.save();
+                        }
+                        self.apply_theme();
+                        self.render_history();
+                        self.refresh_top_local_menu();
+                    }
+                }
             }
             "resetLightModel" => {
                 {
@@ -1193,6 +1371,51 @@ impl AppState {
                         self.refresh_top_local_menu();
                     }
                 }
+            }
+            "renProfile" => {
+                let cur = self.config.borrow().active_profile.clone();
+                let v = json!({ "title": "Rename profile", "message": "New name:", "value": cur });
+                if let Some(name) = show_prompt_dialog(&self.frame, &v, self.dialog_speech()) {
+                    let clean = name.trim().to_string();
+                    if !clean.is_empty() {
+                        let mut cfg = self.config.borrow_mut();
+                        let old = cfg.active_profile.clone();
+                        if old != clean {
+                            if let Some(p) = cfg.profiles.remove(&old) {
+                                cfg.profiles.insert(clean.clone(), p);
+                                cfg.active_profile = clean;
+                                let _ = cfg.save();
+                            }
+                        }
+                        drop(cfg);
+                        self.refresh_top_local_menu();
+                    }
+                }
+            }
+            "delProfile" => {
+                let mut cfg = self.config.borrow_mut();
+                if cfg.profiles.len() > 1 {
+                    let old = cfg.active_profile.clone();
+                    cfg.profiles.remove(&old);
+                    cfg.active_profile = cfg
+                        .profiles
+                        .keys()
+                        .next()
+                        .cloned()
+                        .unwrap_or_else(|| "default".into());
+                    let _ = cfg.save();
+                    drop(cfg);
+                    self.apply_theme();
+                    self.refresh_top_local_menu();
+                } else {
+                    drop(cfg);
+                    self.audio.play_ui("menudisabled");
+                }
+            }
+            "menujoypad" => {
+                self.push_system_message(
+                    "Joypad support uses system gamepads automatically when available.",
+                );
             }
             "secureonly" => self.toggle_cfg(|c| c.security.secure_only = !c.security.secure_only),
             "rememberpassword2" => self.toggle_cfg(|c| {
@@ -1333,6 +1556,7 @@ impl AppState {
             let _ = cfg.save();
             self.history.borrow_mut().sync_config(&cfg);
         }
+        self.theme_rev.set(self.theme_rev.get().wrapping_add(1));
         self.render_history();
         self.refresh_top_local_menu();
     }
@@ -1420,10 +1644,13 @@ impl AppState {
                 .find_in_active(&query, forward, false)
                 .map(|(idx, e, _)| (idx, e.display_text.clone()));
             if let Some((idx, txt)) = hit {
-                let pos = self.history_ctrl.xy_to_position(0, idx as i64);
-                if pos >= 0 {
-                    self.history_ctrl.set_insertion_point(pos);
-                }
+                let pos = self
+                    .history
+                    .borrow()
+                    .active()
+                    .map(|v| Self::line_char_offset(v, idx))
+                    .unwrap_or(0);
+                self.history_ctrl.set_insertion_point(pos);
                 self.announce(&txt, true, true);
             } else {
                 self.audio.play_ui("menubounds");
@@ -1442,11 +1669,15 @@ impl AppState {
                     _ => CursorMove::Last,
                 };
                 if let Some((entry, pos, total)) = self.history.borrow_mut().move_cursor(mv) {
-                    let say_pos = self.history.borrow().active().map(|v| v.config.say_position).unwrap_or(false);
-                    let line_pos = self.history_ctrl.xy_to_position(0, (pos - 1) as i64);
-                    if line_pos >= 0 {
-                        self.history_ctrl.set_insertion_point(line_pos);
-                    }
+                    let (say_pos, line_pos) = {
+                        let h = self.history.borrow();
+                        let v = h.active();
+                        (
+                            v.map(|vw| vw.config.say_position).unwrap_or(false),
+                            v.map(|vw| Self::line_char_offset(vw, pos - 1)).unwrap_or(0),
+                        )
+                    };
+                    self.history_ctrl.set_insertion_point(line_pos);
                     let msg = if say_pos {
                         format!("{} ({pos}/{total})", entry.display_text)
                     } else {
@@ -1461,8 +1692,9 @@ impl AppState {
             AccelAction::ViewPrev => {
                 if self.history.borrow_mut().step_view(-1).is_some() {
                     self.render_history();
-                    if let Some(v) = self.history.borrow().active() {
-                        self.announce(&v.config.name, true, true);
+                    let name = self.history.borrow().active().map(|v| v.config.name.clone());
+                    if let Some(n) = name {
+                        self.announce(&self.tr_view_name(&n), true, true);
                     }
                 }
                 true
@@ -1470,8 +1702,9 @@ impl AppState {
             AccelAction::ViewNext => {
                 if self.history.borrow_mut().step_view(1).is_some() {
                     self.render_history();
-                    if let Some(v) = self.history.borrow().active() {
-                        self.announce(&v.config.name, true, true);
+                    let name = self.history.borrow().active().map(|v| v.config.name.clone());
+                    if let Some(n) = name {
+                        self.announce(&self.tr_view_name(&n), true, true);
                     }
                 }
                 true
@@ -1479,8 +1712,9 @@ impl AppState {
             AccelAction::ViewSelect(i) => {
                 if self.history.borrow_mut().switch_view(i).is_some() {
                     self.render_history();
-                    if let Some(v) = self.history.borrow().active() {
-                        self.announce(&v.config.name, true, true);
+                    let name = self.history.borrow().active().map(|v| v.config.name.clone());
+                    if let Some(n) = name {
+                        self.announce(&self.tr_view_name(&n), true, true);
                     }
                 }
                 true
@@ -1620,8 +1854,9 @@ impl AppState {
                 if let Some(idx) = self.history.borrow().next_unread_view() {
                     self.history.borrow_mut().switch_view(idx);
                     self.render_history();
-                    if let Some(v) = self.history.borrow().active() {
-                        self.announce(&v.config.name, true, true);
+                    let name = self.history.borrow().active().map(|v| v.config.name.clone());
+                    if let Some(n) = name {
+                        self.announce(&self.tr_view_name(&n), true, true);
                     }
                 }
                 true
@@ -1977,6 +2212,7 @@ impl AppState {
                 self.config.borrow_mut().general.locale = language;
                 let _ = self.config.borrow().save();
                 self.update_title();
+                self.apply_theme();
                 self.render_history();
             }
             ServerEvent::ProposeUpdate { mandatory, .. } => {
@@ -2255,6 +2491,12 @@ fn main() {
             search_in_menu: Cell::new(false),
             current_server_label: RefCell::new(String::new()),
             allow_quit: Cell::new(false),
+            rendered_view_idx: Cell::new(None),
+            rendered_count: Cell::new(0),
+            rendered_first_text: RefCell::new(String::new()),
+            rendered_disable_colors: Cell::new(false),
+            theme_rev: Cell::new(0),
+            rendered_theme_rev: Cell::new(0),
             frame: frame.clone(),
             main_panel,
             splitter,
@@ -2293,6 +2535,7 @@ fn main() {
         }
 
         // Menu selection sync + double-click activation
+        let debug_keys = std::env::var_os("QCGC_DEBUG_KEYS").is_some();
         {
             let s = state.clone();
             menu_list.on_selection_changed(move |ev| {
@@ -2322,7 +2565,8 @@ fn main() {
         // Global CHAR_HOOK: exact 31 QCGC accelerators (`FUN_1400665c0`), 3-pane Tab cycle,
         // local menu inline keys (`FUN_140027700`), MenuListCtrl exact nav (`FUN_1400733f0`),
         // 500ms typeahead (`FUN_140073dc0`), `keyInMenu` / `passKeys`, and empty-stack `ClientMsg::Key`!
-        let debug_keys = std::env::var_os("QCGC_DEBUG_KEYS").is_some();
+        // Note: wxDragon resets `event.Skip(true)` before invoking every callback, so consumed
+        // keys MUST explicitly call `kev.event.skip(false)` or GTK3/Win32 will also process them!
         {
             let s = state.clone();
             frame.on_char_hook(move |ev| {
@@ -2331,347 +2575,350 @@ fn main() {
                 };
                 let kc = kev.get_key_code().unwrap_or(0);
                 let mods = modifiers_from_wx(&kev);
+                let typing_chat = s.chat_ctrl.has_focus();
+                let in_menu = s.menu_list.has_focus();
+                let in_hist = s.history_ctrl.has_focus();
+                let consumed = (|| -> bool {
+                    // Context / Menu key (`Menu` / `WindowsMenu`) opens local Settings.
+                    if matches!(kc, WXK_MENU | WXK_WINDOWS_MENU) {
+                        s.open_local_menu(0);
+                        return true;
+                    }
+                    let Some(lkey) = logical_key_from_wx_event(&kev) else {
+                        return false;
+                    };
+
+                    if (mods.shift && !mods.ctrl && !mods.alt && lkey == LogicalKey::F(10))
+                        || (mods.ctrl && mods.shift && !mods.alt && matches!(lkey, LogicalKey::Char('o')))
+                    {
+                        s.open_local_menu(0);
+                        return true;
+                    }
+
+                    let in_local_menu = s.menu_stack.borrow().last().map(|m| m.id < 0).unwrap_or(false);
+
+                    if !typing_chat && !in_local_menu {
+                        if let Some(ref host) = *s.lua_host.borrow() {
+                            if let Some(code) = encode_server_key(lkey, mods) {
+                                host.input.key_down(code);
+                            }
+                        }
+                    }
+
+                    // F3 / Shift+F3 search repeat
+                    if !mods.ctrl && !mods.alt && !mods.meta && lkey == LogicalKey::F(3)
+                        && !s.search_query.borrow().is_empty()
+                    {
+                        s.repeat_pane_search(!mods.shift);
+                        return true;
+                    }
+
+                    // 1. Exact 31 QCGC MainWindow accelerators + non-conflicting enhancements
+                    if let Some(accel) = match_accelerator(lkey, mods) {
+                        s.handle_accel(accel);
+                        return true;
+                    }
+
+                    // 1.5. Strict 3-pane Tab / Shift+Tab cycling (`FUN_1400733f0`)
+                    if !mods.ctrl && !mods.alt && !mods.meta && lkey == LogicalKey::Tab {
+                        if mods.shift {
+                            if in_menu {
+                                s.history_ctrl.set_focus();
+                            } else if typing_chat {
+                                s.focus_menu_selected();
+                            } else {
+                                s.chat_ctrl.set_focus();
+                            }
+                        } else if in_menu {
+                            s.chat_ctrl.set_focus();
+                        } else if typing_chat {
+                            s.history_ctrl.set_focus();
+                        } else {
+                            s.focus_menu_selected();
+                        }
+                        return true;
+                    }
+
+                    // 2. Chat edit box local Escape & sent-history recall (Up/Down)
+                    if typing_chat {
+                        if mods.is_empty() && lkey == LogicalKey::Escape {
+                            s.focus_menu_selected();
+                            return true;
+                        }
+                        if mods.is_empty() && matches!(lkey, LogicalKey::Up | LogicalKey::Down) {
+                            let hist = s.chat_sent_history.borrow();
+                            if !hist.is_empty() {
+                                let next_cur = match (s.chat_hist_cursor.get(), lkey) {
+                                    (None, LogicalKey::Up) => Some(hist.len() - 1),
+                                    (Some(i), LogicalKey::Up) => Some(i.saturating_sub(1)),
+                                    (Some(i), LogicalKey::Down) if i + 1 < hist.len() => Some(i + 1),
+                                    _ => None,
+                                };
+                                s.chat_hist_cursor.set(next_cur);
+                                match next_cur {
+                                    Some(i) => s.chat_ctrl.set_value(&hist[i]),
+                                    None => s.chat_ctrl.set_value(""),
+                                }
+                                s.chat_ctrl.set_insertion_point_end();
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+
+                    // 3. MenuListBox exact parity (`FUN_1400733f0`, `FUN_140027700`, `FUN_140028050`, `FUN_140073dc0`)
+                    if in_menu {
+                        if let Some(top) = s.active_menu() {
+                            // Local menu inline Left/Right/Delete/Ctrl+Up/Down adjustments
+                            if top.is_local && s.handle_local_menu_key(top.id, top.selected, lkey, mods) {
+                                return true;
+                            }
+
+                            // Enter / NumpadEnter
+                            if mods.is_empty() && matches!(lkey, LogicalKey::Return | LogicalKey::NumpadEnter) {
+                                let sel = s.menu_list.get_selection().map(|i| i as usize).unwrap_or(top.selected);
+                                s.activate_selected_menu(sel);
+                                return true;
+                            }
+
+                            // Escape
+                            if mods.is_empty() && lkey == LogicalKey::Escape {
+                                if top.is_local {
+                                    s.pop_top_menu();
+                                } else if s.connected.get() {
+                                    s.send(ClientMsg::MenuSelect {
+                                        id: top.id,
+                                        index: Some(-1),
+                                        value: None,
+                                    });
+                                    if !top.persist {
+                                        s.pop_top_menu_silent();
+                                    }
+                                }
+                                return true;
+                            }
+
+                            // Up/Down/Home/End (+ Shift=Home/End) & multi-column Left/Right, skipping dividers
+                            if !mods.alt && !mods.ctrl {
+                                match lkey {
+                                    LogicalKey::Up
+                                    | LogicalKey::Down
+                                    | LogicalKey::Home
+                                    | LogicalKey::End
+                                    | LogicalKey::NumpadUp
+                                    | LogicalKey::NumpadDown
+                                    | LogicalKey::NumpadHome
+                                    | LogicalKey::NumpadEnd => {
+                                        let (new_idx, hit_bound) = {
+                                            let mut stack = s.menu_stack.borrow_mut();
+                                            if let Some(m) = stack.last_mut() {
+                                                if mods.shift
+                                                    || matches!(
+                                                        lkey,
+                                                        LogicalKey::Home
+                                                            | LogicalKey::End
+                                                            | LogicalKey::NumpadHome
+                                                            | LogicalKey::NumpadEnd
+                                                    )
+                                                {
+                                                    let target = if matches!(
+                                                        lkey,
+                                                        LogicalKey::Up
+                                                            | LogicalKey::Home
+                                                            | LogicalKey::NumpadUp
+                                                            | LogicalKey::NumpadHome
+                                                    ) {
+                                                        0
+                                                    } else {
+                                                        m.items.len().saturating_sub(1)
+                                                    };
+                                                    m.jump_to(target)
+                                                } else {
+                                                    let cols = m.columns as isize;
+                                                    let d = if matches!(lkey, LogicalKey::Up | LogicalKey::NumpadUp) {
+                                                        -cols
+                                                    } else {
+                                                        cols
+                                                    };
+                                                    m.move_selection(d)
+                                                }
+                                            } else {
+                                                (0, true)
+                                            }
+                                        };
+                                        if hit_bound {
+                                            s.audio.play_ui("menubounds");
+                                        } else {
+                                            s.rebuilding_menu.set(true);
+                                            s.menu_list.set_selection(new_idx as u32, true);
+                                            s.menu_list.ensure_visible(new_idx as i32);
+                                            s.rebuilding_menu.set(false);
+                                            s.audio.play_ui("menumove");
+                                            s.announce_selected_menu_item(false);
+                                        }
+                                        return true;
+                                    }
+                                    LogicalKey::Left
+                                    | LogicalKey::Right
+                                    | LogicalKey::NumpadLeft
+                                    | LogicalKey::NumpadRight
+                                        if top.columns > 1 =>
+                                    {
+                                        let d = if matches!(lkey, LogicalKey::Left | LogicalKey::NumpadLeft) {
+                                            -1
+                                        } else {
+                                            1
+                                        };
+                                        let (new_idx, hit_bound) = s
+                                            .menu_stack
+                                            .borrow_mut()
+                                            .last_mut()
+                                            .map(|m| m.move_selection(d))
+                                            .unwrap_or((0, true));
+                                        if hit_bound {
+                                            s.audio.play_ui("menubounds");
+                                        } else {
+                                            s.rebuilding_menu.set(true);
+                                            s.menu_list.set_selection(new_idx as u32, true);
+                                            s.menu_list.ensure_visible(new_idx as i32);
+                                            s.rebuilding_menu.set(false);
+                                            s.audio.play_ui("menumove");
+                                            s.announce_selected_menu_item(false);
+                                        }
+                                        return true;
+                                    }
+                                    _ => {}
+                                }
+                            }
+
+                            // 500ms multi-char typeahead + quick_select (`FUN_140073dc0`)
+                            if mods.is_empty() && !top.pass_keys && top.letter_navigation {
+                                if let LogicalKey::Char(ch) = lkey {
+                                    if top.quick_select && ('1'..='9').contains(&ch) {
+                                        let target = (ch as u8 - b'1') as usize;
+                                        let valid = top
+                                            .items
+                                            .get(target)
+                                            .map(|it| !it.skip && !it.disabled)
+                                            .unwrap_or(false);
+                                        if valid {
+                                            if let Some(m) = s.menu_stack.borrow_mut().last_mut() {
+                                                m.selected = target;
+                                            }
+                                            s.menu_list.set_selection(target as u32, true);
+                                            s.menu_list.ensure_visible(target as i32);
+                                            s.activate_selected_menu(target);
+                                            return true;
+                                        }
+                                    }
+                                    let prefix = s.typeahead.borrow_mut().push(ch, Instant::now()).to_string();
+                                    let prefer_cur = prefix.chars().count() > 1;
+                                    let found = {
+                                        let mut stack = s.menu_stack.borrow_mut();
+                                        stack.last_mut().and_then(|m| {
+                                            let idx = m.find_by_prefix(&prefix, prefer_cur)?;
+                                            m.selected = idx;
+                                            Some(idx)
+                                        })
+                                    };
+                                    if let Some(idx) = found {
+                                        s.rebuilding_menu.set(true);
+                                        s.menu_list.set_selection(idx as u32, true);
+                                        s.menu_list.ensure_visible(idx as i32);
+                                        s.rebuilding_menu.set(false);
+                                        s.announce_selected_menu_item(false);
+                                        return true;
+                                    }
+                                    if !top.is_local && s.connected.get() {
+                                        if let Some(code) = encode_server_key(lkey, mods) {
+                                            if top.pass_keys {
+                                                s.send(ClientMsg::KeyInMenu {
+                                                    id: top.id,
+                                                    index: top.selected as i32,
+                                                    key: code,
+                                                    value: top.current().map(|i| i.value.clone()).unwrap_or_default(),
+                                                });
+                                            } else {
+                                                s.send(ClientMsg::Key(code));
+                                            }
+                                            return true;
+                                        }
+                                    } else {
+                                        s.audio.play_ui("menubounds");
+                                        return true;
+                                    }
+                                }
+                            }
+
+                            // Server key routing matching FUN_1400733f0: `passKeys` -> `keyInMenu`, else `key`.
+                            if !top.is_local
+                                && s.connected.get()
+                                && (top.pass_keys
+                                    || mods.ctrl
+                                    || mods.alt
+                                    || mods.shift
+                                    || matches!(
+                                        lkey,
+                                        LogicalKey::F(_)
+                                            | LogicalKey::Left
+                                            | LogicalKey::Right
+                                            | LogicalKey::NumpadLeft
+                                            | LogicalKey::NumpadRight
+                                            | LogicalKey::Space
+                                            | LogicalKey::Backspace
+                                            | LogicalKey::Delete
+                                            | LogicalKey::Char(_)
+                                            | LogicalKey::NumpadDigit(_)
+                                    ))
+                            {
+                                if let Some(code) = encode_server_key(lkey, mods) {
+                                    let space_on_toggle = lkey == LogicalKey::Space
+                                        && top.current().map(|i| i.checkable).unwrap_or(false);
+                                    if top.pass_keys || space_on_toggle {
+                                        s.send(ClientMsg::KeyInMenu {
+                                            id: top.id,
+                                            index: top.selected as i32,
+                                            key: code,
+                                            value: top.current().map(|i| i.value.clone()).unwrap_or_default(),
+                                        });
+                                    } else {
+                                        s.send(ClientMsg::Key(code));
+                                    }
+                                    return true;
+                                }
+                            }
+                        } else if s.connected.get() {
+                            // Exact FUN_1400733f0: when menu_stack is EMPTY (e.g. after closeMenu id=0 upon
+                            // joining a table!), forward ALL non-Tab keys straight to the server as `cmd=key`!
+                            if let Some(code) = encode_server_key(lkey, mods) {
+                                s.send(ClientMsg::Key(code));
+                                return true;
+                            }
+                        }
+                    }
+
+                    // 4. Function keys from elsewhere in the window.
+                    if s.connected.get() && matches!(lkey, LogicalKey::F(_)) {
+                        if let Some(code) = encode_server_key(lkey, mods) {
+                            s.send(ClientMsg::Key(code));
+                            return true;
+                        }
+                    }
+
+                    false
+                })();
+
                 if debug_keys {
                     debug_log(&format!(
-                        "WX CHAR_HOOK kc={kc} raw={:?} uni={:?} ctrl={} alt={} shift={}",
+                        "WX CHAR_HOOK kc={kc} raw={:?} uni={:?} ctrl={} alt={} shift={} in_menu={in_menu} in_chat={typing_chat} in_hist={in_hist} consumed={consumed}",
                         kev.get_raw_key_code(),
                         kev.get_unicode_key(),
                         mods.ctrl,
                         mods.alt,
-                        mods.shift
+                        mods.shift,
                     ));
                 }
-                // Context / Menu key (`Menu` / `WindowsMenu`) opens local Settings.
-                if matches!(kc, WXK_MENU | WXK_WINDOWS_MENU) {
-                    s.open_local_menu(0);
-                    return;
-                }
-                let Some(lkey) = logical_key_from_wx_event(&kev) else {
-                    kev.event.skip(true);
-                    return;
-                };
-
-                if (mods.shift && !mods.ctrl && !mods.alt && lkey == LogicalKey::F(10))
-                    || (mods.ctrl && mods.shift && !mods.alt && matches!(lkey, LogicalKey::Char('o')))
-                {
-                    s.open_local_menu(0);
-                    return;
-                }
-
-                let typing_chat = s.chat_ctrl.has_focus();
-                let in_menu = s.menu_list.has_focus();
-                let in_local_menu = s.menu_stack.borrow().last().map(|m| m.id < 0).unwrap_or(false);
-
-                if !typing_chat && !in_local_menu {
-                    if let Some(ref host) = *s.lua_host.borrow() {
-                        if let Some(code) = encode_server_key(lkey, mods) {
-                            host.input.key_down(code);
-                        }
-                    }
-                }
-
-                // F3 / Shift+F3 search repeat
-                if !mods.ctrl && !mods.alt && !mods.meta && lkey == LogicalKey::F(3)
-                    && !s.search_query.borrow().is_empty()
-                {
-                    s.repeat_pane_search(!mods.shift);
-                    return;
-                }
-
-                // 1. Exact 31 QCGC MainWindow accelerators + non-conflicting enhancements
-                if let Some(accel) = match_accelerator(lkey, mods) {
-                    s.handle_accel(accel);
-                    return;
-                }
-
-                // 1.5. Strict 3-pane Tab / Shift+Tab cycling (`FUN_1400733f0`)
-                if !mods.ctrl && !mods.alt && !mods.meta && lkey == LogicalKey::Tab {
-                    if mods.shift {
-                        if in_menu {
-                            s.history_ctrl.set_focus();
-                        } else if typing_chat {
-                            s.focus_menu_selected();
-                        } else {
-                            s.chat_ctrl.set_focus();
-                        }
-                    } else if in_menu {
-                        s.chat_ctrl.set_focus();
-                    } else if typing_chat {
-                        s.history_ctrl.set_focus();
-                    } else {
-                        s.focus_menu_selected();
-                    }
-                    return;
-                }
-
-                // 2. Chat edit box local Escape & sent-history recall (Up/Down)
-                if typing_chat {
-                    if mods.is_empty() && lkey == LogicalKey::Escape {
-                        s.focus_menu_selected();
-                        return;
-                    }
-                    if mods.is_empty() && matches!(lkey, LogicalKey::Up | LogicalKey::Down) {
-                        let hist = s.chat_sent_history.borrow();
-                        if !hist.is_empty() {
-                            let next_cur = match (s.chat_hist_cursor.get(), lkey) {
-                                (None, LogicalKey::Up) => Some(hist.len() - 1),
-                                (Some(i), LogicalKey::Up) => Some(i.saturating_sub(1)),
-                                (Some(i), LogicalKey::Down) if i + 1 < hist.len() => Some(i + 1),
-                                _ => None,
-                            };
-                            s.chat_hist_cursor.set(next_cur);
-                            match next_cur {
-                                Some(i) => s.chat_ctrl.set_value(&hist[i]),
-                                None => s.chat_ctrl.set_value(""),
-                            }
-                            s.chat_ctrl.set_insertion_point_end();
-                            return;
-                        }
-                    }
-                    kev.event.skip(true);
-                    return;
-                }
-
-                // 3. MenuListBox exact parity (`FUN_1400733f0`, `FUN_140027700`, `FUN_140028050`, `FUN_140073dc0`)
-                if in_menu {
-                    if let Some(top) = s.active_menu() {
-                        // Local menu inline Left/Right/Delete/Ctrl+Up/Down adjustments
-                        if top.is_local && s.handle_local_menu_key(top.id, top.selected, lkey, mods) {
-                            return;
-                        }
-
-                        // Enter / NumpadEnter
-                        if mods.is_empty() && matches!(lkey, LogicalKey::Return | LogicalKey::NumpadEnter) {
-                            let sel = s.menu_list.get_selection().map(|i| i as usize).unwrap_or(top.selected);
-                            s.activate_selected_menu(sel);
-                            return;
-                        }
-
-                        // Escape
-                        if mods.is_empty() && lkey == LogicalKey::Escape {
-                            if top.is_local {
-                                s.pop_top_menu();
-                            } else if s.connected.get() {
-                                s.send(ClientMsg::MenuSelect {
-                                    id: top.id,
-                                    index: Some(-1),
-                                    value: None,
-                                });
-                                if !top.persist {
-                                    s.pop_top_menu_silent();
-                                }
-                            }
-                            return;
-                        }
-
-                        // Up/Down/Home/End (+ Shift=Home/End) & multi-column Left/Right, skipping dividers
-                        if !mods.alt && !mods.ctrl {
-                            match lkey {
-                                LogicalKey::Up
-                                | LogicalKey::Down
-                                | LogicalKey::Home
-                                | LogicalKey::End
-                                | LogicalKey::NumpadUp
-                                | LogicalKey::NumpadDown
-                                | LogicalKey::NumpadHome
-                                | LogicalKey::NumpadEnd => {
-                                    let (new_idx, hit_bound) = {
-                                        let mut stack = s.menu_stack.borrow_mut();
-                                        if let Some(m) = stack.last_mut() {
-                                            if mods.shift
-                                                || matches!(
-                                                    lkey,
-                                                    LogicalKey::Home
-                                                        | LogicalKey::End
-                                                        | LogicalKey::NumpadHome
-                                                        | LogicalKey::NumpadEnd
-                                                )
-                                            {
-                                                let target = if matches!(
-                                                    lkey,
-                                                    LogicalKey::Up
-                                                        | LogicalKey::Home
-                                                        | LogicalKey::NumpadUp
-                                                        | LogicalKey::NumpadHome
-                                                ) {
-                                                    0
-                                                } else {
-                                                    m.items.len().saturating_sub(1)
-                                                };
-                                                m.jump_to(target)
-                                            } else {
-                                                let cols = m.columns as isize;
-                                                let d = if matches!(lkey, LogicalKey::Up | LogicalKey::NumpadUp) {
-                                                    -cols
-                                                } else {
-                                                    cols
-                                                };
-                                                m.move_selection(d)
-                                            }
-                                        } else {
-                                            (0, true)
-                                        }
-                                    };
-                                    if hit_bound {
-                                        s.audio.play_ui("menubounds");
-                                    } else {
-                                        s.rebuilding_menu.set(true);
-                                        s.menu_list.set_selection(new_idx as u32, true);
-                                        s.menu_list.ensure_visible(new_idx as i32);
-                                        s.rebuilding_menu.set(false);
-                                        s.audio.play_ui("menumove");
-                                        s.announce_selected_menu_item(false);
-                                    }
-                                    return;
-                                }
-                                LogicalKey::Left
-                                | LogicalKey::Right
-                                | LogicalKey::NumpadLeft
-                                | LogicalKey::NumpadRight
-                                    if top.columns > 1 =>
-                                {
-                                    let d = if matches!(lkey, LogicalKey::Left | LogicalKey::NumpadLeft) {
-                                        -1
-                                    } else {
-                                        1
-                                    };
-                                    let (new_idx, hit_bound) = s
-                                        .menu_stack
-                                        .borrow_mut()
-                                        .last_mut()
-                                        .map(|m| m.move_selection(d))
-                                        .unwrap_or((0, true));
-                                    if hit_bound {
-                                        s.audio.play_ui("menubounds");
-                                    } else {
-                                        s.rebuilding_menu.set(true);
-                                        s.menu_list.set_selection(new_idx as u32, true);
-                                        s.menu_list.ensure_visible(new_idx as i32);
-                                        s.rebuilding_menu.set(false);
-                                        s.audio.play_ui("menumove");
-                                        s.announce_selected_menu_item(false);
-                                    }
-                                    return;
-                                }
-                                _ => {}
-                            }
-                        }
-
-                        // 500ms multi-char typeahead + quick_select (`FUN_140073dc0`)
-                        if mods.is_empty() && !top.pass_keys && top.letter_navigation {
-                            if let LogicalKey::Char(ch) = lkey {
-                                if top.quick_select && ('1'..='9').contains(&ch) {
-                                    let target = (ch as u8 - b'1') as usize;
-                                    let valid = top
-                                        .items
-                                        .get(target)
-                                        .map(|it| !it.skip && !it.disabled)
-                                        .unwrap_or(false);
-                                    if valid {
-                                        if let Some(m) = s.menu_stack.borrow_mut().last_mut() {
-                                            m.selected = target;
-                                        }
-                                        s.menu_list.set_selection(target as u32, true);
-                                        s.menu_list.ensure_visible(target as i32);
-                                        s.activate_selected_menu(target);
-                                        return;
-                                    }
-                                }
-                                let prefix = s.typeahead.borrow_mut().push(ch, Instant::now()).to_string();
-                                let prefer_cur = prefix.chars().count() > 1;
-                                let found = {
-                                    let mut stack = s.menu_stack.borrow_mut();
-                                    stack.last_mut().and_then(|m| {
-                                        let idx = m.find_by_prefix(&prefix, prefer_cur)?;
-                                        m.selected = idx;
-                                        Some(idx)
-                                    })
-                                };
-                                if let Some(idx) = found {
-                                    s.rebuilding_menu.set(true);
-                                    s.menu_list.set_selection(idx as u32, true);
-                                    s.menu_list.ensure_visible(idx as i32);
-                                    s.rebuilding_menu.set(false);
-                                    s.announce_selected_menu_item(false);
-                                    return;
-                                }
-                                if !top.is_local && s.connected.get() {
-                                    if let Some(code) = encode_server_key(lkey, mods) {
-                                        if top.pass_keys {
-                                            s.send(ClientMsg::KeyInMenu {
-                                                id: top.id,
-                                                index: top.selected as i32,
-                                                key: code,
-                                                value: top.current().map(|i| i.value.clone()).unwrap_or_default(),
-                                            });
-                                        } else {
-                                            s.send(ClientMsg::Key(code));
-                                        }
-                                        return;
-                                    }
-                                } else {
-                                    s.audio.play_ui("menubounds");
-                                    return;
-                                }
-                            }
-                        }
-
-                        // Server key routing matching FUN_1400733f0: `passKeys` -> `keyInMenu`, else `key`.
-                        if !top.is_local
-                            && s.connected.get()
-                            && (top.pass_keys
-                                || mods.ctrl
-                                || mods.alt
-                                || mods.shift
-                                || matches!(
-                                    lkey,
-                                    LogicalKey::F(_)
-                                        | LogicalKey::Left
-                                        | LogicalKey::Right
-                                        | LogicalKey::NumpadLeft
-                                        | LogicalKey::NumpadRight
-                                        | LogicalKey::Space
-                                        | LogicalKey::Backspace
-                                        | LogicalKey::Delete
-                                        | LogicalKey::Char(_)
-                                        | LogicalKey::NumpadDigit(_)
-                                ))
-                        {
-                            if let Some(code) = encode_server_key(lkey, mods) {
-                                let space_on_toggle = lkey == LogicalKey::Space
-                                    && top.current().map(|i| i.checkable).unwrap_or(false);
-                                if top.pass_keys || space_on_toggle {
-                                    s.send(ClientMsg::KeyInMenu {
-                                        id: top.id,
-                                        index: top.selected as i32,
-                                        key: code,
-                                        value: top.current().map(|i| i.value.clone()).unwrap_or_default(),
-                                    });
-                                } else {
-                                    s.send(ClientMsg::Key(code));
-                                }
-                                return;
-                            }
-                        }
-                    } else if s.connected.get() {
-                        // Exact FUN_1400733f0: when menu_stack is EMPTY (e.g. after closeMenu id=0 upon
-                        // joining a table!), forward ALL non-Tab keys straight to the server as `cmd=key`!
-                        if let Some(code) = encode_server_key(lkey, mods) {
-                            s.send(ClientMsg::Key(code));
-                            return;
-                        }
-                    }
-                }
-
-                // 4. Function keys from elsewhere in the window.
-                if s.connected.get() && matches!(lkey, LogicalKey::F(_)) {
-                    if let Some(code) = encode_server_key(lkey, mods) {
-                        s.send(ClientMsg::Key(code));
-                        return;
-                    }
-                }
-
-                kev.event.skip(true);
+                kev.event.skip(!consumed);
             });
         }
 
@@ -2711,6 +2958,7 @@ fn main() {
                     if show_message_box(&s.frame, &v, s.dialog_speech()) != 2 {
                         if let WindowEventData::General(raw) = ev {
                             raw.veto();
+                            raw.skip(false);
                         }
                         return;
                     }
