@@ -1,39 +1,55 @@
-## Early Testing Release (`v0.1.0-alpha.1`)
+## Early Testing Release (`v0.1.0-alpha.3`)
 
 > **This build is currently in testing — feedback and bug reports are very welcome!**
-> More menu and behavior refinements are still in progress. Please open an issue with any bugs, accessibility quirks, or game compatibility reports: https://github.com/beyondsighttech/qcgc-linux/issues
+> Full history of changes is now tracked in [CHANGELOG.md](https://github.com/beyondsighttech/qcgc-linux/blob/main/CHANGELOG.md). Please report bugs, screen-reader quirks, or game issues here: https://github.com/beyondsighttech/qcgc-linux/issues
 
 ### Downloads
 
-- **Debian / Ubuntu / Linux Mint:** `qcgc-linux_0.1.0-1_amd64.deb`
+#### Recommended: `qcgc-linux` (GTK4 + AT-SPI2, Auto-Updater Included)
+- **Debian / Ubuntu / Linux Mint:** `qcgc-linux_0.1.0.alpha.3-1_amd64.deb` *(uploaded from `0.1.0~alpha.3-1`; GitHub rewrites `~` to `.`)*
   ```bash
-  sudo apt install ./qcgc-linux_0.1.0-1_amd64.deb
+  sudo apt install ./qcgc-linux_0.1.0.alpha.3-1_amd64.deb
   ```
-- **Portable Linux x86_64 Installer (any distro):** `qcgc-linux-v0.1.0-alpha.1-linux-x86_64.tar.gz`
+- **Portable Linux x86_64 Installer (any distro):** `qcgc-linux-v0.1.0-alpha.3-linux-x86_64.tar.gz`
   ```bash
-  tar -xzf qcgc-linux-v0.1.0-alpha.1-linux-x86_64.tar.gz
-  cd qcgc-linux-v0.1.0-alpha.1-linux-x86_64
-  ./install.sh                  # user install (~/.local, no sudo)
+  tar -xzf qcgc-linux-v0.1.0-alpha.3-linux-x86_64.tar.gz
+  cd qcgc-linux-v0.1.0-alpha.3-linux-x86_64
+  ./install.sh                  # user install (~/.local, no sudo; supports in-app auto-update!)
   # or: sudo ./install.sh --system   # system install (/opt/qcgc-linux)
   ```
-- Checksums: `SHA256SUMS.txt`
 
-### Highlights in This Build
+#### Preview: `qcgc-wx` (Cross-Platform `wxDragon` / wxWidgets UI, Auto-Updater Included)
+- **Portable Linux x86_64 preview:** `qcgc-wx-v0.1.0-alpha.3-x86_64-linux-gnu.tar.gz`
+  ```bash
+  tar -xzf qcgc-wx-v0.1.0-alpha.3-x86_64-linux-gnu.tar.gz
+  cd qcgc-wx-v0.1.0-alpha.3-x86_64-linux-gnu
+  ./qcgc-wx
+  ```
+- **Checksums:** `SHA256SUMS.txt`
 
-- Native Rust + GTK4 + AT-SPI2 + bundled `ethindp/prism` v0.18.4 (Orca, Speech Dispatcher, Spiel, braille).
-- Original Windows QCGC dynamic window titles (`QuentinC Gameroom 2025.9.16` offline, `QuentinC Gameroom [<username>]` + alternate/non-secure/local variants when connecting/connected).
-- Fixed double speech announcements in History (single Prism output when a speaking backend is active; AT-SPI2 fallback otherwise; menu moves via AT-SPI2 only).
-- Empty menu list while connecting; `2800` main menu (`Create a new table`, `Join a table`, `Options`, etc.) shown on top at login with `Alt+Shift+M` menu stack switcher to flip to `2808` (`Who is online?`, `Friends list`, etc.).
-- Fixed `playSound` JSON object parsing (`name`, `volume`, `pan`, `semitones`/`pitch`, `speed`, `count`); `connecting` and `connected` sounds default **OFF**.
-- Exact empty-stack and `passKeys` keyboard forwarding (`FUN_1400733f0`), `Tab`/`Shift+Tab` 3-pane cycling (`History` ↔ `Menu` ↔ `Chat`), `Escape` to cancel `ConnectDialog`.
-- Client-side enhancements in `Shift+F10` → **Client enhancements**: `Alt+Shift+M` stack switcher, `Ctrl+F` (`F3`/`Shift+F3`) search, `Alt+U` next unread view, `Ctrl+Shift+C` copy view, `Ctrl+R` reconnect, `View debug log`, `Copy last error`.
-- Exact 31-entry accelerator table, 8 languages, 10 channels / 7 views, Light/Dark palettes, 3-bus OpenAL + Symphonia audio, Connect4/Reversi/Chess/Go AI hooks, Lua 5.4 runtime.
+### Built-In Self-Auto-Updater
 
-### What to Test & Report
+Both `qcgc-linux` and `qcgc-wx` include the GitHub Releases auto-updater:
+- Checks automatically at startup (`Shift+F10` → **Client enhancements** → *Check for updates on startup*) or on demand (*Check for client updates*), or from CLI via `--check-update`.
+- Strictly verifies `SHA256SUMS.txt` (including `~` ↔ `.` `.deb` normalization) before installing.
+- Automatically updates portable / `~/.local` `qcgc-linux` installs in place and prompts to restart; for `/opt` `.deb` installs, downloads the verified `.deb` and shows the exact `apt install` command.
 
-- Full turn-by-turn matches (`Uno`, `1000 miles`, `2048`, `Blackjack`, `Yahtzee`, `Chess`, `Go`, etc.)
-- Screen reader behavior (Linda, Orca, Speech Dispatcher, braille)
-- Menu navigation, edge cases, and sound effects
-- Installer behavior across Linux distributions
+### Highlights in `v0.1.0-alpha.3`
 
-Runtime requirements: `libgtk-4-1`, `libopenal1`, `libdbus-1-3` (optional: `orca`, `speech-dispatcher`, `libnotify-bin`, `stockfish`, `gnugo`).
+- **Workspace split:** shared GTK-free `qcgc-core` + `qcgc-ui-gtk` (`qcgc-linux`) + `qcgc-ui-wx` (`qcgc-wx`) + `.github/workflows/build-wx.yml`.
+- **Major `qcgc-wx` fixes verified live with XTest + AT-SPI2:**
+  - Fixed exe-relative `assets/` discovery and `primary_dir()` so localized labels (`History — General`, `Menu — Offline menu`, `Chat :`), `QuentinC Gameroom 2025.9.16`, and `ConnectDialog` load cleanly from any working directory.
+  - Fixed `wxDragon`'s default `event.Skip(true)` behavior with explicit `kev.event.skip(!consumed)` so `Tab`/`Shift+Tab`, arrows, `Alt+H/M/C`, `Shift+F6/F7/F8/F10`, `F6/F7/F8`, `Left`/`Right` ±1%, and all shortcuts fire exactly once.
+  - Added incremental `O(1)` History rendering, exact wrapped-line cursor offsets, translated view announcements, `SpinCtrl` `Enter`/`Escape`, and remaining local Settings menu handlers (`DirDialog`, `FontDialog`, colours, profiles, tooltips).
+- **Auto-updater improvements:** `~` ↔ `.` `.deb` checksum normalization and ignoring `qcgc-wx-*` preview archives when resolving `qcgc-linux` self-update assets.
+- **Added `CHANGELOG.md`** (bundled inside release archives and docs).
+
+### Known Testing Notes
+
+- On Linux desktops running **Linda** (NVDA for Linux) over AT-SPI2 (`NO_AT_BRIDGE=0`), Linda's `table` single-letter navigation intercepts plain letters in `qcgc-wx`'s Menu `table` via `linda-keyd` + D-Bus (`gtk_tree_view_set_cursor_on_cell`). Use Linda's pass-through/focus mode when you need Playroom single-letter keys or multi-char typeahead.
+- Please report screen-reader behavior (Linda, Orca, Speech Dispatcher, braille), full turn-by-turn games, and Windows/Linux `qcgc-wx` feedback!
+
+Runtime requirements:
+- `qcgc-linux`: `libgtk-4-1`, `libopenal1`, `libdbus-1-3`, `libstdc++6`
+- `qcgc-wx`: `libgtk-3-0`, `libopenal1`, `libdbus-1-3`, `libstdc++6`
+- Optional: `orca`, `speech-dispatcher`, `libnotify-bin`, `stockfish`, `gnugo`

@@ -1,0 +1,46 @@
+# Changelog
+
+All notable changes to `qcgc-linux` (and the shared `qcgc-core` / `qcgc-wx` clients) are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use Semantic Versioning (with `-alpha.N` pre-release tags during early testing).
+
+## [0.1.0-alpha.3] - 2026-12-28
+
+### Added
+- **Cross-platform `wxDragon` (wxWidgets) preview client (`crates/qcgc-ui-wx`, binary `qcgc-wx`)** targeting Linux (GTK3), Windows (Win32), and macOS (Cocoa) over the shared GTK-free `qcgc-core` library.
+  - Full Ghidra-matched `FUN_1400665c0` widget hierarchy and localized labels with `&` mnemonics (`&History`, `&Menu`, `&Chat :`), `AutoUrl` + `ProcessEnter` History box, and Chat edit box accessible labelling (`labelled-by=['Chat :']`).
+  - Full `FUN_1400733f0` server key routing (`passKeys` → `keyInMenu`, `Alt+H/M/C` pass-through, empty menu stack → `ClientMsg::Key`, 500ms typeahead + `quick_select`), inline local Settings menu adjustments (`Left`/`Right` volume ±1%, tooltip delay ±0.1s, speech ±5%, channel modes, view reorder/`Delete`), and `SingleInstanceChecker`.
+  - Native `wxDragon` dialogs (`ConnectDialog`, `messageBox` exact `2/4/8/16` codes, `prompt`, `promptNumber` with `SpinCtrlStyle::ProcessEnter` + `Enter`/`Escape`, `ReadOnlyTextDialog`, `AboutDialog`, `UpdateDialog`, `DirDialog`, `FontDialog`).
+  - Built-in GitHub Releases self-auto-updater (matching `qcgc-linux` — startup check toggle, on-demand menu item, `--check-update` CLI flag, strict `SHA256SUMS.txt` verification).
+- **Workspace architecture split** into `crates/qcgc-core` (shared protocol, audio, Prism speech, Lua 5.4 sandbox, game AI, `local_menus`, updater), `crates/qcgc-ui-gtk` (`qcgc-linux`), and `crates/qcgc-ui-wx` (`qcgc-wx`), plus `.github/workflows/build-wx.yml` CI workflow.
+- **Persistent `CHANGELOG.md`** included in release packages and documentation.
+
+### Fixed
+- **`qcgc-wx` asset discovery (`crates/qcgc-core/src/assets.rs`):** added `p.join("../../../../assets")` for nested crate builds, moved exe-dir fallback after `assets/` and system dirs, and updated `primary_dir()` to pick the first directory containing `lang/` or `sounds.dat`. Fixes raw translation keys (`history`, `view0`, `menulbl`, `chat`, `winTitle1`, `login`, `password`) when launched outside the repo root.
+- **`qcgc-wx` keyboard / shortcut double-firing (`crates/qcgc-ui-wx/src/main.rs`):** `wxDragon` resets `event.Skip(true)` before invoking callbacks; `frame.on_char_hook` now explicitly calls `kev.event.skip(!consumed)` (and `raw.skip(false)` on close veto). Verified live via XTest + AT-SPI2 for `Tab`/`Shift+Tab` strict 3-pane cycling, single-step `Up`/`Down`/`Home`/`End`, `Alt+H/M/C`, `Shift+F6`/`F7`/`F8`/`F10`, `F6`/`F7`/`F8`, `Left`/`Right` ±1%, `Alt+Left/Right/1/2`, `Alt+Shift+M`, `Ctrl+F`, `Ctrl+R`, `Ctrl+Space`, `Ctrl+Shift+Space`, `Ctrl+Return`, `Ctrl+Shift+Delete`, `Alt+U`, `Ctrl+Shift+C`, `Menu` key, and Chat typing.
+- **`qcgc-wx` incremental History rendering & cursor parity:** added `O(1)` `append_text` fast-path for new messages, exact `line_char_offset()` cursor/search positioning with `WordWrap`, translated view announcements on `Alt+Left/Right/0..9/U`, and `chat_label` refresh on language change.
+- **`qcgc-wx` local Settings menu parity:** ported `logfolder`, `font`, `usedsound`, `usetooltips`, `tooltipdelay`, `usesaytooltips`, `saytooltipdelay`, `usewebview`, `predefcol:*`, `fgcolor`/`bgcolor`/`fgselcolor`/`bgselcolor`/`grayedcolor`, `renProfile`, `delProfile`, `menujoypad`, 3-bus `duke`, `visualTheme` palette sync, and `c_color` refresh.
+- **GitHub Releases `.deb` checksum normalization (`crates/qcgc-core/src/updater.rs`):** normalizes `~` ↔ `.` when matching uploaded `.deb` asset names against `SHA256SUMS.txt` (GitHub rewrites `~` to `.`).
+- **Auto-updater asset matching (`crates/qcgc-core/src/updater.rs`):** ignores `qcgc-wx-*` preview bundles when selecting `qcgc-linux` self-update artifacts.
+
+### Known Testing Notes
+- When running `qcgc-wx` on Linux with `linda` (NVDA for Linux) active over AT-SPI2 (`NO_AT_BRIDGE=0`), Linda's `table` single-letter navigation intercepts plain letters via `linda-keyd` + D-Bus (`gtk_tree_view_set_cursor_on_cell`). Use Linda's pass-through/focus mode if you want Playroom single-letter keys or multi-char menu typeahead inside the menu pane.
+- In wxGTK3 ATK, `wxListBox`'s outer `scroll pane` exposes `labelled-by=['Menu — ...']` while its inner `table` currently leaves `name=''` (`wxdragon::set_accessible` is Windows-only). Please report Orca/Linda announcement feedback in [GitHub Issues](https://github.com/beyondsighttech/qcgc-linux/issues).
+
+## [0.1.0-alpha.2] - 2026-12-28
+
+### Added
+- **Built-in GitHub Releases self-auto-updater** (`updater.rs`, `show_update_dialog`, `Shift+F10` → **Client enhancements** → *Check for updates on startup* / *Check for client updates*, and `--check-update` CLI flag) with mandatory `SHA256SUMS.txt` verification, streaming byte caps, and atomic replacement for `~/.local` / portable installs (plus verified `.deb` download with exact `apt install` command for `/opt` system installs).
+
+### Fixed
+- **Security & sandboxing:** stripped `io`/`debug`/`dofile`/`loadfile`/`package.loadlib` from Lua 5.4 sandbox (read-only `os` time helpers, text-only `load()`, stop hook), sanitized AI engine inputs (`sanitize_fen`, `sanitize_gtp_color`, `sanitize_gtp_coord`, `ChildGuard`, timeouts, Stockfish `readyok`), strict 16-byte AES key/IV checks, bundled TLS + streaming caps on `autodl` and audio URLs, zip-bomb cap (32 MB) and `sanitize_rel_path`, private per-user IPC socket (`0700`/`0600`) with 4 KB cap, mode `0600` temp file for `config.json` and `open_browser_html`, HTTP(S)-only `open_browser_url`, relative-only binary `RUNPATH`.
+- **Parity & accessibility:** fixed swapped `speak_mode` labels (`Never` / `Active only` / `Inactive only` / `Always`), focus-gated `HistoryManager::should_play_sound` + `no_arcade`, fixed `"prompt"`/`"value"` mismatch in local menus & dialogs, added `dialog_speech()` double-speech/mute guard, `Escape` close and `promptNumber` `Enter`, `amp_to_underscore` whitespace handling, Lua input gating away from Chat/local menus, `ToggleSpeech` respecting `output_mode`, `SoundSpec::parse` URL `" fx "` fix, `audio.stop()` bus stop, and Connect4 draw / Reversi double-pass scoring.
+- **Packaging:** Debian `Version: 0.1.0~alpha.2-1`, `libstdc++6` dependency, `postrm` icon cache refresh, and all 4 icon sizes in `install.sh` / `uninstall.sh`.
+
+## [0.1.0-alpha.1] - 2026-12-27
+
+### Added
+- Initial native Rust + GTK4 + AT-SPI2 Linux client with bundled `ethindp/prism` v0.18.4 (Orca, Speech Dispatcher, Spiel, braille).
+- Exact Windows `qcgc.exe` v2025.9.16 dynamic window titles, 31-entry accelerator table, empty menu list while connecting, `2800` main menu preference on login, `Tab`/`Shift+Tab` 3-pane cycling, `FUN_1400733f0` key forwarding, 8 languages, 10 channels / 7 views, Light/Dark palettes, 3-bus OpenAL + Symphonia audio, encrypted `.dat`/`.tm`/`.game` assets, Connect4/Reversi/Chess/Go AI hooks, and Lua 5.4 runtime.
+- Single-announcement History speech (`output_mode = "auto"`), `connecting` / `connected` sounds default **OFF**, and client-side enhancements (`Alt+Shift+M` menu stack switcher, `Ctrl+F` search, `Alt+U` next unread, `Ctrl+Shift+C` copy view, `Ctrl+R` reconnect, debug log viewer, copy last error).
+- Portable `.tar.gz` installer (`install.sh` / `uninstall.sh`), Debian `.deb` package, and `SHA256SUMS.txt`.

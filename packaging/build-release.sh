@@ -13,7 +13,7 @@ trap 'rm -rf "$STAGE_TMP"' EXIT
 TAR_STAGE="$STAGE_TMP/qcgc-linux-${PKG_TAG}-linux-x86_64"
 DEB_STAGE="$STAGE_TMP/deb-stage"
 
-rm -rf "$DIST/qcgc-linux-${PKG_TAG}-linux-x86_64.tar.gz" "$DIST/qcgc-linux_${DEB_VERSION}-1_amd64.deb" "$DIST/SHA256SUMS.txt"
+rm -rf "$DIST/qcgc-linux-${PKG_TAG}-linux-x86_64.tar.gz" "$DIST/qcgc-linux_${DEB_VERSION}-1_amd64.deb" "$DIST/qcgc-wx-${PKG_TAG}-x86_64-linux-gnu.tar.gz" "$DIST/SHA256SUMS.txt"
 mkdir -p "$DIST" "$TAR_STAGE/lib" "$TAR_STAGE/icons" "$DEB_STAGE/DEBIAN" "$DEB_STAGE/opt/qcgc-linux/lib" "$DEB_STAGE/usr/bin" "$DEB_STAGE/usr/share/applications" "$DEB_STAGE/usr/share/doc/qcgc-linux"
 chmod 755 "$DEB_STAGE/DEBIAN"
 
@@ -50,6 +50,7 @@ chmod 644 "$TAR_STAGE/lib/libprism.so"
 cp -r "$ROOT/assets" "$TAR_STAGE/assets"
 cp "$ROOT/packaging/qcgc-linux.desktop" "$TAR_STAGE/qcgc-linux.desktop"
 cp "$ROOT/README.md" "$TAR_STAGE/README.md"
+cp "$ROOT/CHANGELOG.md" "$TAR_STAGE/CHANGELOG.md"
 cp "$ROOT/LICENSE" "$TAR_STAGE/LICENSE"
 cp "$ROOT/vendor/prism/mpl-2.0.txt" "$TAR_STAGE/PRISM-MPL-2.0.txt"
 
@@ -166,7 +167,7 @@ cp -r "$ROOT/assets" "$DEB_STAGE/opt/qcgc-linux/assets"
 ln -s /opt/qcgc-linux/qcgc-linux "$DEB_STAGE/usr/bin/qcgc-linux"
 sed 's|^Exec=.*|Exec=/usr/bin/qcgc-linux|' "$ROOT/packaging/qcgc-linux.desktop" > "$DEB_STAGE/usr/share/applications/qcgc-linux.desktop"
 chmod 644 "$DEB_STAGE/usr/share/applications/qcgc-linux.desktop"
-cp "$ROOT/README.md" "$ROOT/LICENSE" "$DEB_STAGE/usr/share/doc/qcgc-linux/"
+cp "$ROOT/README.md" "$ROOT/CHANGELOG.md" "$ROOT/LICENSE" "$DEB_STAGE/usr/share/doc/qcgc-linux/"
 cp "$ROOT/vendor/prism/mpl-2.0.txt" "$DEB_STAGE/usr/share/doc/qcgc-linux/PRISM-MPL-2.0.txt"
 
 INSTALLED_KB="$(du -sk "$DEB_STAGE" | cut -f1)"
@@ -219,6 +220,29 @@ chmod 644 "$DEB_STAGE/DEBIAN/control"
 chmod 755 "$DEB_STAGE/DEBIAN/postinst" "$DEB_STAGE/DEBIAN/postrm"
 dpkg-deb --build --root-owner-group "$DEB_STAGE" "$DIST/qcgc-linux_${DEB_VERSION}-1_amd64.deb"
 
-(cd "$DIST" && sha256sum "qcgc-linux-${PKG_TAG}-linux-x86_64.tar.gz" "qcgc-linux_${DEB_VERSION}-1_amd64.deb" > SHA256SUMS.txt)
+CHECK_FILES=("qcgc-linux-${PKG_TAG}-linux-x86_64.tar.gz" "qcgc-linux_${DEB_VERSION}-1_amd64.deb")
+
+if [ "${BUILD_WX:-0}" = "1" ]; then
+  echo "==> Building & packaging cross-platform wxDragon preview (qcgc-wx)"
+  if [ "${SKIP_BUILD:-0}" != "1" ]; then
+    cargo build --release --offline --manifest-path "$ROOT/crates/qcgc-ui-wx/Cargo.toml"
+  fi
+  WX_BIN="$ROOT/crates/qcgc-ui-wx/target/release/qcgc-wx"
+  WX_STAGE="$STAGE_TMP/qcgc-wx-${PKG_TAG}-x86_64-linux-gnu"
+  mkdir -p "$WX_STAGE/lib"
+  cp "$WX_BIN" "$WX_STAGE/qcgc-wx"
+  chmod 755 "$WX_STAGE/qcgc-wx"
+  cp "$PRISM_SO" "$WX_STAGE/lib/libprism.so"
+  chmod 644 "$WX_STAGE/lib/libprism.so"
+  cp -r "$ROOT/assets" "$WX_STAGE/assets"
+  cp "$ROOT/README.md" "$WX_STAGE/README.md"
+  cp "$ROOT/CHANGELOG.md" "$WX_STAGE/CHANGELOG.md"
+  cp "$ROOT/LICENSE" "$WX_STAGE/LICENSE"
+  cp "$ROOT/vendor/prism/mpl-2.0.txt" "$WX_STAGE/PRISM-MPL-2.0.txt"
+  (cd "$STAGE_TMP" && tar -czf "$DIST/qcgc-wx-${PKG_TAG}-x86_64-linux-gnu.tar.gz" "qcgc-wx-${PKG_TAG}-x86_64-linux-gnu")
+  CHECK_FILES+=("qcgc-wx-${PKG_TAG}-x86_64-linux-gnu.tar.gz")
+fi
+
+(cd "$DIST" && sha256sum "${CHECK_FILES[@]}" > SHA256SUMS.txt)
 ls -lh "$DIST"
 cat "$DIST/SHA256SUMS.txt"

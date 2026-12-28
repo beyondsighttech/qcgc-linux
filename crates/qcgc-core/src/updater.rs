@@ -367,13 +367,13 @@ fn select_best_release(
         }
         if a.name.eq_ignore_ascii_case("SHA256SUMS.txt") {
             checksums = Some(a.browser_download_url);
-        } else if a.name.ends_with("-linux-x86_64.tar.gz") {
+        } else if !a.name.starts_with("qcgc-wx-") && a.name.ends_with("-linux-x86_64.tar.gz") {
             tarball = Some(ReleaseAsset {
                 name: a.name,
                 url: a.browser_download_url,
                 size: a.size,
             });
-        } else if a.name.ends_with("_amd64.deb") {
+        } else if !a.name.starts_with("qcgc-wx-") && a.name.ends_with("_amd64.deb") {
             deb = Some(ReleaseAsset {
                 name: a.name,
                 url: a.browser_download_url,

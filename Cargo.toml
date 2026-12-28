@@ -5,6 +5,6 @@ exclude = ["crates/qcgc-ui-wx"]
 default-members = ["crates/qcgc-ui-gtk"]
 
 [workspace.package]
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 edition = "2024"
 license = "MIT"

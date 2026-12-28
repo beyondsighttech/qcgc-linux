@@ -11,19 +11,29 @@ Grab the latest packages directly from the [**GitHub Releases**](https://github.
 ### Option A: Debian / Ubuntu / Linux Mint (`.deb`)
 
 ```bash
-sudo apt install ./qcgc-linux_0.1.0~alpha.2-1_amd64.deb
+sudo apt install ./qcgc-linux_0.1.0.alpha.3-1_amd64.deb
 qcgc-linux
 ```
 
 ### Option B: Portable Tarball + Installer (`.tar.gz`, any x86_64 Linux)
 
 ```bash
-tar -xzf qcgc-linux-v0.1.0-alpha.2-linux-x86_64.tar.gz
-cd qcgc-linux-v0.1.0-alpha.2-linux-x86_64
+tar -xzf qcgc-linux-v0.1.0-alpha.3-linux-x86_64.tar.gz
+cd qcgc-linux-v0.1.0-alpha.3-linux-x86_64
 ./install.sh          # Installs to ~/.local (no sudo required)
 # or:
 sudo ./install.sh --system   # Installs to /opt/qcgc-linux + /usr/local/bin
 ```
+
+### Option C: Preview Cross-Platform `wxDragon` Client (`qcgc-wx`)
+
+```bash
+tar -xzf qcgc-wx-v0.1.0-alpha.3-x86_64-linux-gnu.tar.gz
+cd qcgc-wx-v0.1.0-alpha.3-x86_64-linux-gnu
+./qcgc-wx
+```
+
+See [CHANGELOG.md](CHANGELOG.md) for release-by-release changes.
 
 To uninstall:
 
@@ -105,7 +115,9 @@ cargo build --release --offline
 To build release packages (`.tar.gz`, `.deb`, and `SHA256SUMS.txt`):
 
 ```bash
-./packaging/build-release.sh v0.1.0-alpha.2
+./packaging/build-release.sh v0.1.0-alpha.3
+# Include cross-platform wxDragon preview tarball as well:
+BUILD_WX=1 ./packaging/build-release.sh v0.1.0-alpha.3
 ```
 
 ## Runtime Dependencies
