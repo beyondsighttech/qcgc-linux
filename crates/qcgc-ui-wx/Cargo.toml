@@ -1,8 +1,8 @@
 [package]
 name = "qcgc-ui-wx"
-version = "0.1.0-alpha.3"
-edition = "2024"
-license = "MIT"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
 description = "Cross-platform wxDragon (wxWidgets) client for QuentinC's Playroom (Windows + Linux + macOS)"
 
 [[bin]]

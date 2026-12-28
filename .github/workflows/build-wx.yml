@@ -1,4 +1,4 @@
-name: Build Cross-Platform Clients (GTK4 + wxDragon)
+name: Build Cross-Platform Clients (wxDragon default + Windows Inno Setup)
 
 on:
   workflow_dispatch:
@@ -6,8 +6,43 @@ on:
     tags:
       - "v*"
 
+permissions:
+  contents: write
+
 jobs:
-  linux-gtk:
+  linux-wxdragon:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install wxDragon & GTK4 build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake libclang-dev pkg-config libgtk-3-dev libgtk-4-dev \
+            libopenal-dev libdbus-1-dev libssl-dev libnotify-dev libayatana-appindicator3-dev \
+            libpng-dev libjpeg-dev libgl1-mesa-dev libglu1-mesa-dev \
+            libxkbcommon-dev libexpat1-dev libtiff-dev python3-pil
+      - name: Run workspace tests & build default qcgc-wx release
+        run: |
+          cargo test --workspace
+          cargo build --release
+      - name: Package Linux qcgc-wx (.tar.gz + .deb)
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ ! "$TAG" =~ ^v ]]; then
+            VER="$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
+            TAG="v${VER}"
+          fi
+          SKIP_BUILD=1 ./packaging/build-release.sh "$TAG"
+      - name: Upload Linux wxDragon artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: qcgc-wx-linux-x86_64
+          path: |
+            dist/qcgc-wx-*.tar.gz
+            dist/qcgc-wx_*.deb
+            dist/SHA256SUMS.txt
+
+  linux-gtk-legacy:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -15,34 +50,149 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libgtk-4-dev libopenal-dev libdbus-1-dev pkg-config
-      - name: Run unit tests & build release
-        run: |
-          cargo test --offline || cargo test
-          cargo build --release -p qcgc-linux
-
-  linux-wxdragon:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install wxDragon Linux build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake libclang-dev pkg-config libgtk-3-dev \
-            libssl-dev libnotify-dev libayatana-appindicator3-dev \
-            libpng-dev libjpeg-dev libgl1-mesa-dev libglu1-mesa-dev \
-            libxkbcommon-dev libexpat1-dev libtiff-dev
-      - name: Build wxDragon PoC (Linux)
-        run: cargo build --release --manifest-path crates/qcgc-ui-wx/Cargo.toml
+      - name: Verify legacy GTK4 client builds
+        run: cargo build --release -p qcgc-linux
 
   windows-wxdragon:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build wxDragon PoC (Windows x86_64)
+
+      - name: Determine version & tag
+        id: ver
         shell: pwsh
         run: |
-          # Requires Windows prism.lib / prism.dll placed in vendor/prism/lib or PRISM_LIB_DIR
-          if (-not (Test-Path "vendor/prism/lib/prism.lib")) {
-            Write-Warning "Place Windows Prism SDK prism.lib/prism.dll into vendor/prism/lib (from ethindp/prism releases) to link."
+          $raw = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "v$raw" }
+          $ver = $tag.TrimStart('v')
+          "version=$ver" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          Write-Host "Building Windows installer for $tag (version=$ver)"
+
+      - name: Fetch Prism v0.18.4 Windows x64 SDK (prism.lib + prism.dll)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tmp = Join-Path $env:RUNNER_TEMP "prism-win"
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+          $zip = Join-Path $tmp "prism-windows-x64.zip"
+          Invoke-WebRequest -Uri "https://github.com/ethindp/prism/releases/download/v0.18.4/prism-windows-x64.zip" -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath (Join-Path $tmp "extracted") -Force
+          $libFile = Get-ChildItem -Path (Join-Path $tmp "extracted") -Recurse -Filter "prism.lib" | Select-Object -First 1
+          if (-not $libFile) { throw "prism.lib not found inside prism-windows-x64.zip" }
+          $prismDlls = Get-ChildItem -Path (Join-Path $tmp "extracted") -Recurse -Filter "*.dll" | Where-Object { $_.FullName -notmatch "\\debug\\" -and $_.FullName -notmatch "\\x86\\" -and $_.FullName -notmatch "\\arm64\\" }
+          New-Item -ItemType Directory -Force -Path "vendor/prism/lib" | Out-Null
+          Copy-Item -Path $libFile.FullName -Destination "vendor/prism/lib/prism.lib" -Force
+          $dllDir = Join-Path $env:RUNNER_TEMP "prism-dlls"
+          New-Item -ItemType Directory -Force -Path $dllDir | Out-Null
+          foreach ($d in $prismDlls) {
+            Copy-Item -Path $d.FullName -Destination (Join-Path $dllDir $d.Name) -Force
+            Write-Host "Bundling Prism DLL: $($d.FullName)"
           }
-          cargo build --release --manifest-path crates/qcgc-ui-wx/Cargo.toml
+          "PRISM_LIB_DIR=$($PWD.Path)\vendor\prism\lib" >> $env:GITHUB_ENV
+          "PRISM_DLL_DIR=$dllDir" >> $env:GITHUB_ENV
+
+      - name: Fetch OpenAL Soft 1.25.2 Win64 DLL (OpenAL32.dll)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tmp = Join-Path $env:RUNNER_TEMP "openal-win"
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+          $zip = Join-Path $tmp "openal-soft.zip"
+          Invoke-WebRequest -Uri "https://github.com/kcat/openal-soft/releases/download/1.25.2/openal-soft-1.25.2-bin.zip" -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath (Join-Path $tmp "extracted") -Force
+          $oal = Get-ChildItem -Path (Join-Path $tmp "extracted") -Recurse -Filter "soft_oal.dll" | Where-Object { $_.FullName -match "Win64" } | Select-Object -First 1
+          if (-not $oal) { throw "Win64 soft_oal.dll not found in OpenAL Soft archive" }
+          "OPENAL_DLL=$($oal.FullName)" >> $env:GITHUB_ENV
+          Write-Host "Found OpenAL DLL: $($oal.FullName)"
+
+      - name: Build default qcgc-wx release (Windows x86_64 MSVC)
+        shell: pwsh
+        run: cargo build --release --bin qcgc-wx
+
+      - name: Inspect PE dependencies & verify Inno Setup
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dumpbin = Get-ChildItem "C:\Program Files\Microsoft Visual Studio" -Recurse -Filter "dumpbin.exe" -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match "Hostx64\\x64" } | Select-Object -First 1
+          if ($dumpbin) { & $dumpbin.FullName /dependents "target\release\qcgc-wx.exe" }
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) {
+            $isccPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (-not (Test-Path $isccPath)) {
+              choco install innosetup -y --no-progress
+            }
+          }
+
+      - name: Stage Windows portable zip & build Inno Setup installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = "${{ steps.ver.outputs.version }}"
+          $tag = "${{ steps.ver.outputs.tag }}"
+          $stage = "dist\win-stage"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target\release\qcgc-wx.exe" "$stage\qcgc-wx.exe" -Force
+          Copy-Item "$env:PRISM_DLL_DIR\*.dll" "$stage\" -Force
+          Copy-Item "$env:OPENAL_DLL" "$stage\OpenAL32.dll" -Force
+          Copy-Item "assets" "$stage\assets" -Recurse -Force
+          Copy-Item "README.md","CHANGELOG.md","LICENSE" "$stage\" -Force
+          Copy-Item "vendor\prism\mpl-2.0.txt" "$stage\PRISM-MPL-2.0.txt" -Force
+
+          $zipName = "qcgc-wx-$tag-windows-x86_64.zip"
+          $zipPath = "dist\$zipName"
+          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+          Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -CompressionLevel Optimal
+
+          $iscc = if (Get-Command iscc -ErrorAction SilentlyContinue) { "iscc" } else { "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
+          & $iscc "/DAppVersion=$ver" "packaging\windows\qcgc-setup.iss"
+          $setupName = "qcgc-setup-v$ver-windows-x86_64.exe"
+          $setupPath = "dist\$setupName"
+          if (-not (Test-Path $setupPath)) { throw "Expected Inno Setup output not found: $setupPath" }
+
+          $sums = @()
+          foreach ($f in @($setupName, $zipName)) {
+            $h = (Get-FileHash -Path "dist\$f" -Algorithm SHA256).Hash.ToLower()
+            $sums += "$h  $f"
+          }
+          $sums | Set-Content -Path "dist\WIN-SHA256SUMS.txt" -Encoding ascii
+          Get-ChildItem "dist\qcgc-*windows*","dist\WIN-SHA256SUMS.txt" | Format-Table Name,Length
+          Get-Content "dist\WIN-SHA256SUMS.txt"
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: qcgc-wx-windows-x86_64
+          path: |
+            dist/qcgc-setup-*-windows-x86_64.exe
+            dist/qcgc-wx-*-windows-x86_64.zip
+            dist/WIN-SHA256SUMS.txt
+
+      - name: Attach Windows installer & zip to GitHub Release (on tag push)
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = "${{ steps.ver.outputs.tag }}"
+          $ver = "${{ steps.ver.outputs.version }}"
+          $setup = "dist\qcgc-setup-v$ver-windows-x86_64.exe"
+          $zip = "dist\qcgc-wx-$tag-windows-x86_64.zip"
+          $ErrorActionPreference = "Continue"
+          gh release view $tag --repo "${{ github.repository }}" *> $null
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = "Stop"
+          if (-not $exists) {
+            gh release create $tag --repo "${{ github.repository }}" --prerelease --title "$tag (Early Testing)" --notes-file packaging/RELEASE_NOTES.md
+          }
+          $merged = "dist\SHA256SUMS.txt"
+          $ErrorActionPreference = "Continue"
+          gh release download $tag --repo "${{ github.repository }}" --pattern "SHA256SUMS.txt" --dir "dist\existing-sums" --clobber *> $null
+          $ErrorActionPreference = "Stop"
+          $lines = @()
+          if (Test-Path "dist\existing-sums\SHA256SUMS.txt") {
+            $lines += Get-Content "dist\existing-sums\SHA256SUMS.txt" | Where-Object { $_ -notmatch "windows-x86_64" }
+          }
+          $lines += Get-Content "dist\WIN-SHA256SUMS.txt"
+          $lines | Set-Content -Path $merged -Encoding ascii
+          gh release upload $tag $setup $zip $merged --repo "${{ github.repository }}" --clobber

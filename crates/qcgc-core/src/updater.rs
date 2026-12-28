@@ -356,8 +356,11 @@ fn select_best_release(
         }
     }
     let (_, rel) = best?;
-    let mut tarball = None;
-    let mut deb = None;
+    let mut wx_tarball = None;
+    let mut legacy_tarball = None;
+    let mut wx_deb = None;
+    let mut legacy_deb = None;
+    let mut win_setup = None;
     let mut win_zip = None;
     let mut checksums = None;
 
@@ -367,14 +370,32 @@ fn select_best_release(
         }
         if a.name.eq_ignore_ascii_case("SHA256SUMS.txt") {
             checksums = Some(a.browser_download_url);
-        } else if !a.name.starts_with("qcgc-wx-") && a.name.ends_with("-linux-x86_64.tar.gz") {
-            tarball = Some(ReleaseAsset {
+        } else if a.name.starts_with("qcgc-wx-") && a.name.ends_with("-linux-x86_64.tar.gz") {
+            wx_tarball = Some(ReleaseAsset {
                 name: a.name,
                 url: a.browser_download_url,
                 size: a.size,
             });
-        } else if !a.name.starts_with("qcgc-wx-") && a.name.ends_with("_amd64.deb") {
-            deb = Some(ReleaseAsset {
+        } else if a.name.starts_with("qcgc-linux-") && a.name.ends_with("-linux-x86_64.tar.gz") {
+            legacy_tarball = Some(ReleaseAsset {
+                name: a.name,
+                url: a.browser_download_url,
+                size: a.size,
+            });
+        } else if a.name.starts_with("qcgc-wx_") && a.name.ends_with("_amd64.deb") {
+            wx_deb = Some(ReleaseAsset {
+                name: a.name,
+                url: a.browser_download_url,
+                size: a.size,
+            });
+        } else if a.name.starts_with("qcgc-linux_") && a.name.ends_with("_amd64.deb") {
+            legacy_deb = Some(ReleaseAsset {
+                name: a.name,
+                url: a.browser_download_url,
+                size: a.size,
+            });
+        } else if a.name.starts_with("qcgc-setup-") && a.name.ends_with(".exe") {
+            win_setup = Some(ReleaseAsset {
                 name: a.name,
                 url: a.browser_download_url,
                 size: a.size,
@@ -388,7 +409,12 @@ fn select_best_release(
         }
     }
 
-    let download_asset = if cfg!(windows) { win_zip } else { tarball };
+    let download_asset = if cfg!(windows) {
+        win_setup.or(win_zip)
+    } else {
+        wx_tarball.or(legacy_tarball)
+    };
+    let deb = wx_deb.or(legacy_deb);
     Some(UpdateInfo {
         current_version: current_version.to_string(),
         latest_version: rel.tag_name,
@@ -572,7 +598,11 @@ where
         && exe_dir.join("lib").join("libprism.so").exists()
         && dir_is_writable(exe_dir);
 
-    let asset = if can_self_replace {
+    let asset = if cfg!(windows) {
+        info.download_asset
+            .as_ref()
+            .ok_or_else(|| "No matching Windows installer or archive in release".to_string())?
+    } else if can_self_replace {
         info.download_asset
             .as_ref()
             .ok_or_else(|| "No matching Linux tarball asset in release".to_string())?
@@ -631,8 +661,12 @@ where
     write_atomic_no_symlink(&archive_path, &bytes)?;
 
     if !can_self_replace {
-        let cmd = if safe_name.ends_with(".deb") {
+        let cmd = if safe_name.ends_with(".exe") {
+            format!("\"{}\"", archive_path.display())
+        } else if safe_name.ends_with(".deb") {
             format!("sudo dpkg -i '{}'", archive_path.display())
+        } else if safe_name.ends_with(".zip") {
+            format!("Extract '{}' to your qcgc-wx folder", archive_path.display())
         } else {
             format!(
                 "tar -xzf '{}' -C /tmp && /tmp/{}/install.sh --system",
@@ -666,11 +700,15 @@ where
     }
 
     let staged = extract_dir.join(top_dir);
-    let new_bin = staged.join("qcgc-linux");
+    let new_bin = if staged.join("qcgc-wx").is_file() {
+        staged.join("qcgc-wx")
+    } else {
+        staged.join("qcgc-linux")
+    };
     let new_prism = staged.join("lib").join("libprism.so");
     if !new_bin.is_file() || !new_prism.is_file() {
         let _ = std::fs::remove_dir_all(&extract_dir);
-        return Err("Update archive is missing qcgc-linux or lib/libprism.so".into());
+        return Err("Update archive is missing client binary or lib/libprism.so".into());
     }
 
     let install_res = (|| -> Result<(), String> {

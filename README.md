@@ -2,48 +2,44 @@
 
 > **Status: Early Testing (Alpha)** — This client is currently in active testing. More menu and behavior refinements are planned. Please try it out and report any bugs, screen-reader quirks, or game issues via [GitHub Issues](https://github.com/beyondsighttech/qcgc-linux/issues)!
 
-A native Rust client for [qcsalon.net](https://qcsalon.net/) built to match the official Windows `qcgc.exe` (v2025.9.16) keyboard-first and screen-reader workflow using **[ethindp/prism](https://github.com/ethindp/prism)** (v0.18.4), with two UI frontends sharing a single core engine (`crates/qcgc-core`):
+A native Rust cross-platform client for [qcsalon.net](https://qcsalon.net/) built to match the official Windows `qcgc.exe` (v2025.9.16) keyboard-first and screen-reader workflow using **[ethindp/prism](https://github.com/ethindp/prism)** (v0.18.4), sharing a single core engine (`crates/qcgc-core`):
 
-- **`qcgc-linux`** (`crates/qcgc-ui-gtk`) — primary Linux client using **GTK4 + AT-SPI2**.
-- **`qcgc-wx`** (`crates/qcgc-ui-wx`) — preview cross-platform client using **`wxDragon` (wxWidgets)** targeting Linux (GTK3), Windows (Win32), and macOS (Cocoa).
+- **`qcgc-wx`** (`crates/qcgc-ui-wx`) — **default client** using **`wxDragon` (wxWidgets)** targeting **Windows (Win32 + NVDA/JAWS)**, **Linux (GTK3 + Orca/Linda/AT-SPI2)**, and **macOS (Cocoa + VoiceOver)**.
+- **`qcgc-linux`** (`crates/qcgc-ui-gtk`) — optional legacy Linux client using **GTK4 + AT-SPI2**.
 
 ## Download & Install (Pre-built Release Packages)
 
 Grab the latest packages directly from the [**GitHub Releases**](https://github.com/beyondsighttech/qcgc-linux/releases) page:
 
-### Option A: Debian / Ubuntu / Linux Mint (`.deb`)
+### Option A: Windows x64 — Setup Installer (Inno Setup, Recommended)
+
+Download and run **`qcgc-setup-v0.1.0-alpha.4-windows-x86_64.exe`** (works per-user without admin rights, or system-wide; bundles `prism.dll`, `OpenAL32.dll`, assets, Start Menu shortcut, optional Desktop shortcut, and uninstaller). Or extract **`qcgc-wx-v0.1.0-alpha.4-windows-x86_64.zip`** and run `qcgc-wx.exe`.
+
+### Option B: Linux — Debian / Ubuntu / Linux Mint (`.deb`)
 
 ```bash
-sudo apt install ./qcgc-linux_0.1.0.alpha.3-1_amd64.deb
-qcgc-linux
+sudo apt install ./qcgc-wx_0.1.0.alpha.4-1_amd64.deb
+qcgc-wx
 ```
 
-### Option B: Portable Tarball + Installer (`.tar.gz`, any x86_64 Linux)
+### Option C: Linux — Portable Tarball + Installer (`.tar.gz`, any x86_64 Linux)
 
 ```bash
-tar -xzf qcgc-linux-v0.1.0-alpha.3-linux-x86_64.tar.gz
-cd qcgc-linux-v0.1.0-alpha.3-linux-x86_64
+tar -xzf qcgc-wx-v0.1.0-alpha.4-linux-x86_64.tar.gz
+cd qcgc-wx-v0.1.0-alpha.4-linux-x86_64
 ./install.sh          # Installs to ~/.local (no sudo required)
 # or:
-sudo ./install.sh --system   # Installs to /opt/qcgc-linux + /usr/local/bin
-```
-
-### Option C: Preview Cross-Platform `wxDragon` Client (`qcgc-wx`)
-
-```bash
-tar -xzf qcgc-wx-v0.1.0-alpha.3-x86_64-linux-gnu.tar.gz
-cd qcgc-wx-v0.1.0-alpha.3-x86_64-linux-gnu
-./qcgc-wx
+sudo ./install.sh --system   # Installs to /opt/qcgc-wx + /usr/local/bin
 ```
 
 See [CHANGELOG.md](CHANGELOG.md) for release-by-release changes.
 
-To uninstall:
+To uninstall on Linux:
 
 ```bash
 ./uninstall.sh         # or: sudo ./uninstall.sh --system
 # For .deb:
-sudo apt remove qcgc-linux
+sudo apt remove qcgc-wx
 ```
 
 User config and logs live in `~/.config/qcgc-linux/` and `~/.local/share/qcgc-linux/` (or next to the binary when a `.portable` file is present).
@@ -117,31 +113,35 @@ Please open an issue at <https://github.com/beyondsighttech/qcgc-linux/issues> w
 ```bash
 # Workspace layout:
 #   crates/qcgc-core    — shared protocol, audio, Prism speech, Lua 5.4, AI, local_menus, updater
-#   crates/qcgc-ui-gtk  — GTK4 Linux client (qcgc-linux)
-#   crates/qcgc-ui-wx   — cross-platform wxDragon preview client (qcgc-wx)
+#   crates/qcgc-ui-wx   — DEFAULT cross-platform wxDragon client (qcgc-wx)
+#   crates/qcgc-ui-gtk  — optional legacy GTK4 Linux client (qcgc-linux)
 
-# Primary GTK4 client (Linux)
-cargo test --offline
+# Default cross-platform wxDragon client (requires cmake, libclang-dev, libgtk-3-dev, libssl-dev, etc. on Linux)
+cargo test --offline --workspace
 cargo build --release --offline
-./target/release/qcgc-linux
+./target/release/qcgc-wx
 
-# Cross-platform wxDragon preview client (requires cmake, libclang-dev, libgtk-3-dev, libssl-dev, etc. on Linux)
-cargo build --release --offline --manifest-path crates/qcgc-ui-wx/Cargo.toml
-./crates/qcgc-ui-wx/target/release/qcgc-wx
+# Optional legacy GTK4 client (Linux)
+cargo build --release --offline -p qcgc-linux
+./target/release/qcgc-linux
 ```
 
-To build release packages (`.tar.gz`, `.deb`, and `SHA256SUMS.txt`):
+To build release packages:
 
 ```bash
-./packaging/build-release.sh v0.1.0-alpha.3
-# Include cross-platform wxDragon preview tarball as well:
-BUILD_WX=1 ./packaging/build-release.sh v0.1.0-alpha.3
+# Linux qcgc-wx (.tar.gz, .deb, and SHA256SUMS.txt)
+./packaging/build-release.sh v0.1.0-alpha.4
+# Include optional legacy GTK4 packages too:
+BUILD_GTK=1 ./packaging/build-release.sh v0.1.0-alpha.4
 ```
+
+Windows installers (`qcgc-setup-v<version>-windows-x86_64.exe` via Inno Setup 6 in `packaging/windows/qcgc-setup.iss` and `qcgc-wx-<tag>-windows-x86_64.zip`) are built natively on `windows-latest` via `.github/workflows/build-wx.yml` on every `v*` tag push or manual workflow dispatch.
 
 ## Runtime Dependencies
 
-- **`qcgc-linux` (GTK4):** `libgtk-4-1`, `libopenal1`, `libdbus-1-3`, `libstdc++6`
-- **`qcgc-wx` (wxDragon preview):** `libgtk-3-0`, `libopenal1`, `libdbus-1-3`, `libstdc++6`
+- **`qcgc-wx` (default, Linux):** `libgtk-3-0t64` / `libgtk-3-0`, `libopenal1`, `libdbus-1-3`, `libstdc++6`, `libayatana-appindicator3-1`, `libnotify4`, `libxkbcommon0`, `libxtst6`, `libsm6`, `libpng16-16t64`, `libjpeg8`, `libtiff6`, `libgl1`, `libegl1`
+- **`qcgc-wx` (default, Windows):** self-contained installer/zip bundles `prism.dll` + `OpenAL32.dll`
+- **`qcgc-linux` (optional legacy GTK4):** `libgtk-4-1`, `libopenal1`, `libdbus-1-3`, `libstdc++6`
 - **Optional:** `orca`, `speech-dispatcher`, `libnotify-bin`, `stockfish` (Chess AI), `gnugo` (Go AI)
 
 ## License & Disclaimer

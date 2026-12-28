@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=QuentinC Gameroom
+GenericName=Accessible Online Game Client
+Comment=Unofficial cross-platform wxWidgets client for QuentinC's Playroom (qcsalon.net)
+Exec=qcgc-wx
+Icon=qcgc-wx
+Terminal=false
+Categories=Game;BoardGame;CardGame;
+Keywords=qcsalon;playroom;gameroom;accessible;screenreader;games;wx;
+StartupNotify=true
+StartupWMClass=qcgc-wx

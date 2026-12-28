@@ -2,6 +2,8 @@
 //! Builds natively on Windows (Win32 + NVDA/JAWS), Linux (GTK3 + Orca/AT-SPI), and macOS
 //! (Cocoa + VoiceOver) over the shared `qcgc-core` engine.
 
+#![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
+
 mod dialogs;
 mod wx_keys;
 

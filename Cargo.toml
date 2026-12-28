@@ -1,10 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/qcgc-core", "crates/qcgc-ui-gtk"]
-exclude = ["crates/qcgc-ui-wx"]
-default-members = ["crates/qcgc-ui-gtk"]
+members = ["crates/qcgc-core", "crates/qcgc-ui-wx", "crates/qcgc-ui-gtk"]
+default-members = ["crates/qcgc-ui-wx"]
 
 [workspace.package]
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 edition = "2024"
 license = "MIT"

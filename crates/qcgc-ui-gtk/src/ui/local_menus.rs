@@ -4,6 +4,7 @@
 //! Replaces the non-standard 4-tab popup `OptionsDialog` with native `MenuListCtrl`
 //! menus navigated with Up/Down/Enter/Escape/Left/Right/Delete exactly like Windows QCGC.
 
+#[allow(unused_imports)]
 pub use qcgc_core::local_menus::{
     MENU_AUDIO, MENU_AUDIO_DEV_NOTIF, MENU_AUDIO_DEV_SOUND, MENU_AUDIO_DEV_STREAMS,
     MENU_CHANNEL_BASE, MENU_CHANNELS, MENU_COLOURS, MENU_ENHANCEMENTS, MENU_GENERAL,

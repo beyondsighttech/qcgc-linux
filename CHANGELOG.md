@@ -4,6 +4,22 @@ All notable changes to `qcgc-linux` (and the shared `qcgc-core` / `qcgc-wx` clie
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use Semantic Versioning (with `-alpha.N` pre-release tags during early testing).
 
+## [0.1.0-alpha.4] - 2026-12-28
+
+### Changed
+- **`wxDragon` (`qcgc-wx`) is now the default client** across the Cargo workspace (`default-members = ["crates/qcgc-ui-wx"]`), `packaging/build-release.sh` (builds `qcgc-wx` `.tar.gz` + `.deb` by default; pass `BUILD_GTK=1` for optional legacy GTK4 `qcgc-linux`), desktop entry (`packaging/qcgc-wx.desktop`), and self-auto-updater (`crates/qcgc-core/src/updater.rs`).
+- Unified `crates/qcgc-ui-wx` into the root Cargo workspace (`version.workspace = true`, single `Cargo.lock`).
+- **`qcgc-wx` Windows release builds** now use `windows_subsystem = "windows"` so launching from Start Menu / Desktop opens cleanly without a background console window.
+
+### Added
+- **Windows Inno Setup 6 installer (`packaging/windows/qcgc-setup.iss`)** producing `qcgc-setup-v<version>-windows-x86_64.exe` (non-admin per-user or optional admin install, Start Menu + optional Desktop shortcut, Add/Remove Programs uninstaller, bundled `prism.dll` + companion Prism DLLs + `OpenAL32.dll` + `assets/` + docs).
+- **Automated Windows MSVC + Inno Setup GitHub Actions pipeline (`.github/workflows/build-wx.yml`):** downloads official `ethindp/prism` v0.18.4 `prism-windows-x64.zip` and `kcat/openal-soft` 1.25.2 Win64 DLL, builds native `qcgc-wx.exe`, inspects PE dependencies with `dumpbin`, builds both `qcgc-setup-v<version>-windows-x86_64.exe` and portable `qcgc-wx-<tag>-windows-x86_64.zip`, generates `WIN-SHA256SUMS.txt`, uploads artifacts, and attaches them to GitHub Releases on `v*` tag pushes.
+
+### Fixed
+- **Auto-updater Windows & `qcgc-wx` default support (`crates/qcgc-core/src/updater.rs`):** prefers `qcgc-wx` artifacts on Linux (falling back to `qcgc-linux` on older releases), prefers `qcgc-setup-*.exe` on Windows (falling back to portable `.zip`), fixes Windows asset selection so it never falls back to a Linux `.deb`, and accepts either `qcgc-wx` or `qcgc-linux` during Linux self-replace.
+- Removed 4 unused imports in `crates/qcgc-ui-gtk/src/ui/local_menus.rs` for warning-free workspace builds.
+- Added full `ldd`-verified runtime dependencies to the `qcgc-wx` Debian package (`libgtk-3-0t64 | libgtk-3-0`, `libayatana-appindicator3-1`, `libnotify4`, `libxkbcommon0`, `libxtst6`, `libsm6`, `libpng16-16t64`, `libjpeg8`, `libtiff6`, `libgl1`, `libegl1`, etc.).
+
 ## [0.1.0-alpha.3] - 2026-12-28
 
 ### Added
