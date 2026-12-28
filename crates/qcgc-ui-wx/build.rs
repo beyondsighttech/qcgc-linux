@@ -8,6 +8,7 @@ fn main() {
         println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN/vendor/prism/lib");
         println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN/../../vendor/prism/lib");
         println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN/../../../vendor/prism/lib");
+        println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN/../../../../vendor/prism/lib");
     } else if target_os == "macos" {
         println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/lib");
         println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/../lib");

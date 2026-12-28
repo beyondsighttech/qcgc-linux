@@ -9,10 +9,12 @@ Target platforms: **Windows** (Win32 native controls + NVDA/JAWS via Prism), **L
 
 ```bash
 sudo apt install cmake libclang-dev pkg-config libgtk-3-dev \
+  libssl-dev libnotify-dev libayatana-appindicator3-dev \
   libpng-dev libjpeg-dev libgl1-mesa-dev libglu1-mesa-dev \
   libxkbcommon-dev libexpat1-dev libtiff-dev
 
 cargo build --manifest-path crates/qcgc-ui-wx/Cargo.toml
+./crates/qcgc-ui-wx/target/debug/qcgc-wx
 ```
 
 ## Build on Windows
