@@ -2,7 +2,10 @@
 
 > **Status: Early Testing (Alpha)** — This client is currently in active testing. More menu and behavior refinements are planned. Please try it out and report any bugs, screen-reader quirks, or game issues via [GitHub Issues](https://github.com/beyondsighttech/qcgc-linux/issues)!
 
-A native Rust Linux client for [qcsalon.net](https://qcsalon.net/) built to match the official Windows `qcgc.exe` (v2025.9.16) keyboard-first and screen-reader workflow using **GTK4 + AT-SPI2** and **[ethindp/prism](https://github.com/ethindp/prism)** (v0.18.4).
+A native Rust client for [qcsalon.net](https://qcsalon.net/) built to match the official Windows `qcgc.exe` (v2025.9.16) keyboard-first and screen-reader workflow using **[ethindp/prism](https://github.com/ethindp/prism)** (v0.18.4), with two UI frontends sharing a single core engine (`crates/qcgc-core`):
+
+- **`qcgc-linux`** (`crates/qcgc-ui-gtk`) — primary Linux client using **GTK4 + AT-SPI2**.
+- **`qcgc-wx`** (`crates/qcgc-ui-wx`) — preview cross-platform client using **`wxDragon` (wxWidgets)** targeting Linux (GTK3), Windows (Win32), and macOS (Cocoa).
 
 ## Download & Install (Pre-built Release Packages)
 
@@ -48,7 +51,7 @@ User config and logs live in `~/.config/qcgc-linux/` and `~/.local/share/qcgc-li
 ## Features
 
 - **Screen Reader & Braille (`ethindp/prism` v0.18.4)**
-  - Direct FFI wrapper (`src/speech.rs`) over bundled `libprism.so` supporting Orca, Speech Dispatcher, Spiel, and other Prism backends.
+  - Direct FFI wrapper (`crates/qcgc-core/src/speech.rs`) over bundled `libprism.so` supporting Orca, Speech Dispatcher, Spiel, and other Prism backends.
   - **Single-announcement speech output (`output_mode = "auto"`):** uses Prism alone when an active speaking backend is detected (falling back to AT-SPI2 `GtkAccessible::announce` otherwise), preventing double announcements in Orca / Linda.
   - Menu focus events rely on AT-SPI2 only (`speak_menus_via_prism = false` by default), matching Windows QCGC.
   - Reports active Prism backend & version (`srn`/`srv`) during authentication.
@@ -57,7 +60,7 @@ User config and logs live in `~/.config/qcgc-linux/` and `~/.local/share/qcgc-li
   - Empty menu list while connecting; clean `Tab` / `Shift+Tab` cycling strictly across the 3 panes (`History` ↔ `Menu` ↔ `Chat`).
   - Full in-pane local Settings menu stack (`1013..1019`, `1036`, `1100+i`, `1190+i`) matching Windows QCGC.
   - 500ms multi-character menu typeahead, exact Light/Dark palettes, 10 default channel colors/flags, 7 default history views/bitmasks.
-- **Full Keyboard Shortcuts (`src/keymap.rs`)**
+- **Full Keyboard Shortcuts (`crates/qcgc-core/src/keymap.rs`)**
   - **Stock QCGC accelerators (31 entries):**
     - `PageUp` / `PageDown` — previous / next history message
     - `Ctrl+PageUp` / `Shift+PageUp` / `Ctrl+PageDown` / `Shift+PageDown` — first / last history message
@@ -104,12 +107,27 @@ This is an early testing release. Feedback on the following is especially helpfu
 
 Please open an issue at <https://github.com/beyondsighttech/qcgc-linux/issues> with steps to reproduce and (if helpful) the tail of `~/.local/share/qcgc-linux/debug.log` (it never records passwords or auth tokens).
 
+## Known Testing Notes
+
+- On Linux desktops running **Linda** (NVDA for Linux) over AT-SPI2 (`NO_AT_BRIDGE=0`), Linda's `table` single-letter navigation intercepts plain letters in `qcgc-wx`'s Menu pane via `linda-keyd` + D-Bus (`gtk_tree_view_set_cursor_on_cell`). Use Linda's pass-through/focus mode when you need Playroom single-letter keys or multi-char menu typeahead.
+- In wxGTK3 ATK, `wxListBox`'s outer `scroll pane` exposes `labelled-by=['Menu — ...']` while its inner `table` currently leaves `name=''` (`wxdragon::set_accessible` is Windows-only). Feedback on Orca/Linda announcements is welcome.
+
 ## Build from Source
 
 ```bash
+# Workspace layout:
+#   crates/qcgc-core    — shared protocol, audio, Prism speech, Lua 5.4, AI, local_menus, updater
+#   crates/qcgc-ui-gtk  — GTK4 Linux client (qcgc-linux)
+#   crates/qcgc-ui-wx   — cross-platform wxDragon preview client (qcgc-wx)
+
+# Primary GTK4 client (Linux)
 cargo test --offline
 cargo build --release --offline
 ./target/release/qcgc-linux
+
+# Cross-platform wxDragon preview client (requires cmake, libclang-dev, libgtk-3-dev, libssl-dev, etc. on Linux)
+cargo build --release --offline --manifest-path crates/qcgc-ui-wx/Cargo.toml
+./crates/qcgc-ui-wx/target/release/qcgc-wx
 ```
 
 To build release packages (`.tar.gz`, `.deb`, and `SHA256SUMS.txt`):
@@ -122,8 +140,9 @@ BUILD_WX=1 ./packaging/build-release.sh v0.1.0-alpha.3
 
 ## Runtime Dependencies
 
-- Required: `libgtk-4-1`, `libopenal1`, `libdbus-1-3`, `libstdc++6`
-- Optional: `orca`, `speech-dispatcher`, `libnotify-bin`, `stockfish` (Chess AI), `gnugo` (Go AI)
+- **`qcgc-linux` (GTK4):** `libgtk-4-1`, `libopenal1`, `libdbus-1-3`, `libstdc++6`
+- **`qcgc-wx` (wxDragon preview):** `libgtk-3-0`, `libopenal1`, `libdbus-1-3`, `libstdc++6`
+- **Optional:** `orca`, `speech-dispatcher`, `libnotify-bin`, `stockfish` (Chess AI), `gnugo` (Go AI)
 
 ## License & Disclaimer
 
