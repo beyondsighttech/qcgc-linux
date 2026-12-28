@@ -10,7 +10,7 @@ use crate::dialogs::{
     show_connect_dialog, show_message_box, show_prompt_dialog, show_prompt_number_dialog,
     show_readonly_text_dialog, show_update_dialog,
 };
-use crate::wx_keys::{logical_key_from_wx, modifiers_from_wx};
+use crate::wx_keys::{logical_key_from_wx_event, modifiers_from_wx};
 
 use base64::Engine as _;
 use qcgc_core::assets::{AssetStore, sanitize_rel_path, sha256_hex};
@@ -24,8 +24,8 @@ use qcgc_core::i18n::{Translations, detect_system_lang};
 use qcgc_core::keymap::{AccelAction, LogicalKey, encode_server_key, match_accelerator};
 use qcgc_core::local_menus::{
     MENU_AUDIO, MENU_AUDIO_DEV_NOTIF, MENU_AUDIO_DEV_SOUND, MENU_AUDIO_DEV_STREAMS,
-    MENU_CHANNEL_BASE, MENU_CHANNELS, MENU_COLOURS, MENU_OFFLINE, MENU_PROFILES, MENU_ROOT_LOCAL,
-    MENU_VIEW_BASE, MENU_VIEWS, build_local_menu_model,
+    MENU_CHANNEL_BASE, MENU_CHANNELS, MENU_COLOURS, MENU_INTERFACE, MENU_OFFLINE, MENU_PROFILES,
+    MENU_ROOT_LOCAL, MENU_SPEECH, MENU_VIEW_BASE, MENU_VIEWS, build_local_menu_model,
 };
 use qcgc_core::lua_engine::LuaGameHost;
 use qcgc_core::menu_model::{MenuItem, MenuModel, TypeaheadState, resolve_color_name};
@@ -94,14 +94,17 @@ struct AppState {
     current_server_label: RefCell<String>,
     allow_quit: Cell<bool>,
 
-    // Native wxWidgets controls
+    // Native wxWidgets controls matching FUN_1400665c0 hierarchy
     frame: Frame,
+    main_panel: Panel,
     splitter: SplitterWindow,
     view_label: StaticText,
     history_ctrl: TextCtrl,
     menu_label: StaticText,
     menu_list: ListBox,
+    chat_label: StaticText,
     chat_ctrl: TextCtrl,
+    pumping: Cell<bool>,
 }
 
 impl AppState {
@@ -199,6 +202,7 @@ impl AppState {
         let win_bg = parse_hex_colour(&c.win_bg_color, Colour::new(240, 240, 240, 255));
 
         self.frame.set_background_color(win_bg);
+        self.main_panel.set_background_color(win_bg);
         self.history_ctrl.set_background_color(bg);
         self.history_ctrl.set_foreground_color(fg);
         self.menu_list.set_background_color(bg);
@@ -207,6 +211,12 @@ impl AppState {
         self.chat_ctrl.set_foreground_color(fg);
         self.view_label.set_foreground_color(fg);
         self.menu_label.set_foreground_color(fg);
+        self.chat_label.set_foreground_color(fg);
+        // Refresh exact localized labels with '&' mnemonics matching FUN_1400665c0 ("history", "menulbl", "chat").
+        let tr = self.tr.borrow();
+        self.chat_label.set_label(tr.get("chat"));
+        self.chat_ctrl.set_name(&tr.get_plain("chat"));
+        drop(tr);
 
         let sz = (iface.font.size.max(8)) as i32;
         let font = Font::builder()
@@ -226,6 +236,7 @@ impl AppState {
             return;
         };
         let tr = self.tr.borrow();
+        let hist_mnem = tr.get("history");
         let hist_lbl = tr.get_plain("history");
         let clean = view.config.name.strip_prefix('$').unwrap_or(&view.config.name);
         let translated = tr.get_plain(clean);
@@ -240,7 +251,7 @@ impl AppState {
             String::new()
         };
         self.view_label
-            .set_label(&format!("{hist_lbl} — {vname}{unread}"));
+            .set_label(&format!("{hist_mnem} — {vname}{unread}"));
         self.history_ctrl.set_name(&format!("{hist_lbl}, {vname}"));
         drop(tr);
 
@@ -299,10 +310,11 @@ impl AppState {
         self.rebuilding_menu.set(true);
         let top_opt = self.active_menu();
         let tr = self.tr.borrow();
-        let menu_lbl = tr.get_plain("menu");
+        let menu_mnem = tr.get("menulbl");
+        let menu_lbl = tr.get_plain("menulbl");
         if let Some(ref model) = top_opt {
             self.menu_label
-                .set_label(&format!("{menu_lbl} — {}", model.stack_label()));
+                .set_label(&format!("{menu_mnem} — {}", model.stack_label()));
             self.menu_list.set_name(&model.stack_label());
             let items: Vec<String> = model
                 .items
@@ -324,7 +336,7 @@ impl AppState {
                 self.menu_list.ensure_visible(sel as i32);
             }
         } else {
-            self.menu_label.set_label(&menu_lbl);
+            self.menu_label.set_label(menu_mnem);
             self.menu_list.set_name(&menu_lbl);
             self.menu_list.clear();
         }
@@ -426,6 +438,13 @@ impl AppState {
             drop(stack);
             self.render_menu();
         }
+    }
+
+    fn pop_top_menu_silent(&self) {
+        self.menu_stack.borrow_mut().pop();
+        self.typeahead.borrow_mut().clear();
+        self.render_menu();
+        self.focus_menu_selected();
     }
 
     fn pop_top_menu(&self) {
@@ -630,6 +649,189 @@ impl AppState {
         }
         self.refresh_top_local_menu();
         self.announce_selected_menu_item(false);
+    }
+
+    /// Exact inline keyboard adjustments inside local Settings menus (`FUN_140027700`).
+    fn handle_local_menu_key(
+        self: &Rc<Self>,
+        menu_id: i32,
+        row_idx: usize,
+        key: LogicalKey,
+        mods: qcgc_core::keymap::Modifiers,
+    ) -> bool {
+        let pos_id = -menu_id;
+
+        // Audio menu (1014): Left/Right adjust bus volume by ±1% (`FUN_1400106b0`).
+        if pos_id == MENU_AUDIO && mods.is_empty() && matches!(key, LogicalKey::Left | LogicalKey::Right) {
+            let delta = if key == LogicalKey::Right { 1.0 } else { -1.0 };
+            let bus = match row_idx {
+                0 | 1 => Some(0u8),
+                2 | 3 => Some(1u8),
+                4 | 5 => Some(2u8),
+                _ => None,
+            };
+            if let Some(b) = bus {
+                self.active_vol_bus.set(b);
+                self.adjust_vol(b, delta);
+                return true;
+            }
+        }
+
+        // Interface menu (1015): Left/Right adjust tooltip delays by ±0.1s.
+        if pos_id == MENU_INTERFACE && mods.is_empty() && matches!(key, LogicalKey::Left | LogicalKey::Right) {
+            let step = if key == LogicalKey::Right { 0.1 } else { -0.1 };
+            let msg = match row_idx {
+                7 => {
+                    let mut cfg = self.config.borrow_mut();
+                    cfg.general.tooltip_delay_sec =
+                        (((cfg.general.tooltip_delay_sec + step) * 10.0).round() / 10.0).clamp(0.1, 10.0);
+                    let v = cfg.general.tooltip_delay_sec;
+                    let _ = cfg.save();
+                    Some(format!("{v:.1}s"))
+                }
+                9 => {
+                    let mut cfg = self.config.borrow_mut();
+                    cfg.general.say_tooltip_delay_sec =
+                        (((cfg.general.say_tooltip_delay_sec + step) * 10.0).round() / 10.0).clamp(0.1, 10.0);
+                    let v = cfg.general.say_tooltip_delay_sec;
+                    let _ = cfg.save();
+                    Some(format!("{v:.1}s"))
+                }
+                _ => None,
+            };
+            if let Some(m) = msg {
+                self.refresh_top_local_menu();
+                self.announce(&m, true, true);
+                return true;
+            }
+        }
+
+        // Speech menu (1055): Left/Right adjust volume/rate/pitch by ±5%.
+        if pos_id == MENU_SPEECH && mods.is_empty() && matches!(key, LogicalKey::Left | LogicalKey::Right) {
+            let step = if key == LogicalKey::Right { 5.0 } else { -5.0 };
+            let updated = {
+                let mut cfg = self.config.borrow_mut();
+                let res = match row_idx {
+                    2 => {
+                        cfg.speech.volume = (cfg.speech.volume + step).clamp(0.0, 100.0);
+                        Some(format!("{}%", cfg.speech.volume as i32))
+                    }
+                    3 => {
+                        cfg.speech.rate = (cfg.speech.rate + step).clamp(0.0, 100.0);
+                        Some(format!("{}%", cfg.speech.rate as i32))
+                    }
+                    4 => {
+                        cfg.speech.pitch = (cfg.speech.pitch + step).clamp(0.0, 100.0);
+                        Some(format!("{}%", cfg.speech.pitch as i32))
+                    }
+                    _ => None,
+                };
+                if res.is_some() {
+                    let _ = cfg.save();
+                    self.apply_speech_config(&cfg);
+                }
+                res
+            };
+            if let Some(m) = updated {
+                self.refresh_top_local_menu();
+                self.announce(&m, true, true);
+                return true;
+            }
+        }
+
+        // Channel submenu (1190+i): Left/Right cycle speak_mode / sndplay_mode.
+        if (MENU_CHANNEL_BASE..MENU_CHANNEL_BASE + 32).contains(&pos_id)
+            && mods.is_empty()
+            && matches!(key, LogicalKey::Left | LogicalKey::Right)
+        {
+            let ci = (pos_id - MENU_CHANNEL_BASE) as usize;
+            let delta: i8 = if key == LogicalKey::Right { 1 } else { 3 };
+            if row_idx == 0 {
+                {
+                    let mut cfg = self.config.borrow_mut();
+                    if let Some(ch) = cfg.active_interface_mut().channels.get_mut(ci) {
+                        ch.speak_mode = (ch.speak_mode + delta as u8) % 4;
+                        ch.speak = ch.speak_mode != 0;
+                    }
+                    let _ = cfg.save();
+                    self.history.borrow_mut().sync_config(&cfg);
+                }
+                self.refresh_top_local_menu();
+                self.announce_selected_menu_item(true);
+                return true;
+            }
+            if row_idx == 1 {
+                {
+                    let mut cfg = self.config.borrow_mut();
+                    if let Some(ch) = cfg.active_interface_mut().channels.get_mut(ci) {
+                        ch.sndplay_mode = (ch.sndplay_mode + delta as u8) % 4;
+                    }
+                    let _ = cfg.save();
+                    self.history.borrow_mut().sync_config(&cfg);
+                }
+                self.refresh_top_local_menu();
+                self.announce_selected_menu_item(true);
+                return true;
+            }
+        }
+
+        // Views menu (1018): Delete removes view >= 1; Ctrl/Shift+Up/Down reorders.
+        if pos_id == MENU_VIEWS {
+            let view_count = self.config.borrow().active_interface().views.len();
+            if row_idx < view_count {
+                if mods.is_empty() && key == LogicalKey::Delete && row_idx >= 1 {
+                    let msg = self.tr.borrow().get_plain("nodelview2");
+                    let v = json!({ "title": msg, "message": msg, "flags": 0x0A });
+                    if show_message_box(&self.frame, &v, self.dialog_speech()) == 2 {
+                        {
+                            let mut cfg = self.config.borrow_mut();
+                            let views = &mut cfg.active_interface_mut().views;
+                            if row_idx >= 1 && row_idx < views.len() {
+                                views.remove(row_idx);
+                            }
+                            let _ = cfg.save();
+                            self.history.borrow_mut().sync_config(&cfg);
+                        }
+                        self.refresh_top_local_menu();
+                        self.render_history();
+                    }
+                    return true;
+                }
+                if (mods.ctrl || mods.shift) && !mods.alt {
+                    if key == LogicalKey::Up && row_idx >= 2 {
+                        {
+                            let mut cfg = self.config.borrow_mut();
+                            cfg.active_interface_mut().views.swap(row_idx, row_idx - 1);
+                            let _ = cfg.save();
+                            self.history.borrow_mut().sync_config(&cfg);
+                        }
+                        if let Some(last) = self.menu_stack.borrow_mut().last_mut() {
+                            last.selected = row_idx - 1;
+                        }
+                        self.refresh_top_local_menu();
+                        self.render_history();
+                        self.announce_selected_menu_item(true);
+                        return true;
+                    }
+                    if key == LogicalKey::Down && row_idx >= 1 && row_idx + 1 < view_count {
+                        {
+                            let mut cfg = self.config.borrow_mut();
+                            cfg.active_interface_mut().views.swap(row_idx, row_idx + 1);
+                            let _ = cfg.save();
+                            self.history.borrow_mut().sync_config(&cfg);
+                        }
+                        if let Some(last) = self.menu_stack.borrow_mut().last_mut() {
+                            last.selected = row_idx + 1;
+                        }
+                        self.refresh_top_local_menu();
+                        self.render_history();
+                        self.announce_selected_menu_item(true);
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     fn activate_selected_menu(self: &Rc<Self>, idx: usize) {
@@ -1358,15 +1560,42 @@ impl AppState {
                 true
             }
             AccelAction::FocusHistory => {
-                self.history_ctrl.set_focus();
+                if let Some(m) = self.active_menu().filter(|m| !m.is_local && m.pass_keys) {
+                    self.send(ClientMsg::KeyInMenu {
+                        id: m.id,
+                        index: m.selected as i32,
+                        key: 0x48,
+                        value: m.current().map(|i| i.value.clone()).unwrap_or_default(),
+                    });
+                } else {
+                    self.history_ctrl.set_focus();
+                }
                 true
             }
             AccelAction::FocusMenu => {
-                self.focus_menu_selected();
+                if let Some(m) = self.active_menu().filter(|m| !m.is_local && m.pass_keys) {
+                    self.send(ClientMsg::KeyInMenu {
+                        id: m.id,
+                        index: m.selected as i32,
+                        key: 0x4d,
+                        value: m.current().map(|i| i.value.clone()).unwrap_or_default(),
+                    });
+                } else {
+                    self.focus_menu_selected();
+                }
                 true
             }
             AccelAction::FocusChat => {
-                self.chat_ctrl.set_focus();
+                if let Some(m) = self.active_menu().filter(|m| !m.is_local && m.pass_keys) {
+                    self.send(ClientMsg::KeyInMenu {
+                        id: m.id,
+                        index: m.selected as i32,
+                        key: 0x43,
+                        value: m.current().map(|i| i.value.clone()).unwrap_or_default(),
+                    });
+                } else {
+                    self.chat_ctrl.set_focus();
+                }
                 true
             }
             AccelAction::ClearHistory => {
@@ -1928,25 +2157,49 @@ fn main() {
             .with_size(Size::new(init_w, init_h))
             .build();
 
+        // Exact FUN_1400665c0 hierarchy: Frame -> main_panel -> (SplitterWindow + chat_label "&Chat :" + chat_ctrl)
+        let main_panel = Panel::builder(&frame).build();
         let root_sizer = BoxSizer::builder(Orientation::Vertical).build();
-        let splitter = SplitterWindow::builder(&frame).build();
+        let splitter = SplitterWindow::builder(&main_panel).build();
         splitter.set_minimum_pane_size(120);
+
+        let (hist_mnem, hist_plain, menu_mnem, menu_plain, chat_mnem, chat_plain) = {
+            let t = tr.borrow();
+            (
+                t.get("history").to_string(),
+                t.get_plain("history"),
+                t.get("menulbl").to_string(),
+                t.get_plain("menulbl"),
+                t.get("chat").to_string(),
+                t.get_plain("chat"),
+            )
+        };
 
         let hist_panel = Panel::builder(&splitter).build();
         let hist_sizer = BoxSizer::builder(Orientation::Vertical).build();
-        let view_label = StaticText::builder(&hist_panel).with_label("History").build();
+        let view_label = StaticText::builder(&hist_panel).with_label(&hist_mnem).build();
+        // Match FUN_1400665c0 History wxTextCtrl style (`0x80c0b430`: MultiLine | ReadOnly | Rich2 | AutoUrl | ProcessEnter).
         let history_ctrl = TextCtrl::builder(&hist_panel)
-            .with_style(TextCtrlStyle::MultiLine | TextCtrlStyle::ReadOnly | TextCtrlStyle::Rich2 | TextCtrlStyle::WordWrap)
+            .with_style(
+                TextCtrlStyle::MultiLine
+                    | TextCtrlStyle::ReadOnly
+                    | TextCtrlStyle::Rich2
+                    | TextCtrlStyle::AutoUrl
+                    | TextCtrlStyle::ProcessEnter
+                    | TextCtrlStyle::WordWrap,
+            )
             .with_value("")
             .build();
+        history_ctrl.set_name(&hist_plain);
         hist_sizer.add(&view_label, 0, SizerFlag::Expand | SizerFlag::All, 2);
         hist_sizer.add(&history_ctrl, 1, SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Bottom, 2);
         hist_panel.set_sizer(hist_sizer, true);
 
         let menu_panel = Panel::builder(&splitter).build();
         let menu_sizer = BoxSizer::builder(Orientation::Vertical).build();
-        let menu_label = StaticText::builder(&menu_panel).with_label("Menu").build();
+        let menu_label = StaticText::builder(&menu_panel).with_label(&menu_mnem).build();
         let menu_list = ListBox::builder(&menu_panel).build();
+        menu_list.set_name(&menu_plain);
         menu_sizer.add(&menu_label, 0, SizerFlag::Expand | SizerFlag::All, 2);
         menu_sizer.add(&menu_list, 1, SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Bottom, 2);
         menu_panel.set_sizer(menu_sizer, true);
@@ -1958,13 +2211,23 @@ fn main() {
             splitter.split_vertically(&hist_panel, &menu_panel, sash_pos);
         }
 
-        let chat_ctrl = TextCtrl::builder(&frame)
+        // Exact FUN_1400665c0 Chat StaticText ("&Chat :") immediately preceding Chat wxTextCtrl on main_panel.
+        // In wxGTK3 ATK and Win32 MSAA/UIA, the immediately preceding StaticText sets the edit box's accessible label!
+        let chat_row = BoxSizer::builder(Orientation::Horizontal).build();
+        let chat_label = StaticText::builder(&main_panel).with_label(&chat_mnem).build();
+        let chat_ctrl = TextCtrl::builder(&main_panel)
             .with_style(TextCtrlStyle::ProcessEnter)
             .build();
-        chat_ctrl.set_name("Chat");
+        chat_ctrl.set_name(&chat_plain);
+        chat_row.add(&chat_label, 0, SizerFlag::AlignCenterVertical | SizerFlag::Left | SizerFlag::Right, 4);
+        chat_row.add(&chat_ctrl, 1, SizerFlag::Expand | SizerFlag::Right, 4);
 
         root_sizer.add(&splitter, 1, SizerFlag::Expand | SizerFlag::All, 2);
-        root_sizer.add(&chat_ctrl, 0, SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Bottom, 4);
+        root_sizer.add_sizer(&chat_row, 0, SizerFlag::Expand | SizerFlag::Top | SizerFlag::Bottom, 4);
+        main_panel.set_sizer(root_sizer, true);
+
+        let frame_sizer = BoxSizer::builder(Orientation::Vertical).build();
+        frame_sizer.add(&main_panel, 1, SizerFlag::Expand, 0);
 
         let state = Rc::new(AppState {
             config,
@@ -1993,12 +2256,15 @@ fn main() {
             current_server_label: RefCell::new(String::new()),
             allow_quit: Cell::new(false),
             frame: frame.clone(),
+            main_panel,
             splitter,
             view_label,
             history_ctrl: history_ctrl.clone(),
             menu_label,
             menu_list: menu_list.clone(),
+            chat_label,
             chat_ctrl: chat_ctrl.clone(),
+            pumping: Cell::new(false),
         });
 
         // Track window active state for exact speak_mode / sndplay_mode focus gating.
@@ -2053,24 +2319,34 @@ fn main() {
             });
         }
 
-        // Global CHAR_HOOK: exact 31 QCGC accelerators, 3-pane Tab cycle, menu Enter/Escape/typeahead, Lua input
+        // Global CHAR_HOOK: exact 31 QCGC accelerators (`FUN_1400665c0`), 3-pane Tab cycle,
+        // local menu inline keys (`FUN_140027700`), MenuListCtrl exact nav (`FUN_1400733f0`),
+        // 500ms typeahead (`FUN_140073dc0`), `keyInMenu` / `passKeys`, and empty-stack `ClientMsg::Key`!
+        let debug_keys = std::env::var_os("QCGC_DEBUG_KEYS").is_some();
         {
             let s = state.clone();
             frame.on_char_hook(move |ev| {
                 let WindowEventData::Keyboard(kev) = ev else {
                     return;
                 };
-                let Some(kc) = kev.get_key_code() else {
-                    kev.event.skip(true);
-                    return;
-                };
+                let kc = kev.get_key_code().unwrap_or(0);
                 let mods = modifiers_from_wx(&kev);
-                // Local Settings menu trigger: Menu / Shift+F10 / Ctrl+Shift+O
+                if debug_keys {
+                    debug_log(&format!(
+                        "WX CHAR_HOOK kc={kc} raw={:?} uni={:?} ctrl={} alt={} shift={}",
+                        kev.get_raw_key_code(),
+                        kev.get_unicode_key(),
+                        mods.ctrl,
+                        mods.alt,
+                        mods.shift
+                    ));
+                }
+                // Context / Menu key (`Menu` / `WindowsMenu`) opens local Settings.
                 if matches!(kc, WXK_MENU | WXK_WINDOWS_MENU) {
                     s.open_local_menu(0);
                     return;
                 }
-                let Some(lkey) = logical_key_from_wx(kc) else {
+                let Some(lkey) = logical_key_from_wx_event(&kev) else {
                     kev.event.skip(true);
                     return;
                 };
@@ -2102,13 +2378,13 @@ fn main() {
                     return;
                 }
 
-                // Stock QCGC accelerators + enhancements
+                // 1. Exact 31 QCGC MainWindow accelerators + non-conflicting enhancements
                 if let Some(accel) = match_accelerator(lkey, mods) {
                     s.handle_accel(accel);
                     return;
                 }
 
-                // Strict 3-pane Tab / Shift+Tab cycling
+                // 1.5. Strict 3-pane Tab / Shift+Tab cycling (`FUN_1400733f0`)
                 if !mods.ctrl && !mods.alt && !mods.meta && lkey == LogicalKey::Tab {
                     if mods.shift {
                         if in_menu {
@@ -2128,74 +2404,266 @@ fn main() {
                     return;
                 }
 
-                // Menu-specific Enter / Escape / typeahead
-                if in_menu {
-                    if lkey == LogicalKey::Return && mods.is_empty() {
-                        if let Some(sel) = s.menu_list.get_selection() {
-                            s.activate_selected_menu(sel as usize);
-                        }
+                // 2. Chat edit box local Escape & sent-history recall (Up/Down)
+                if typing_chat {
+                    if mods.is_empty() && lkey == LogicalKey::Escape {
+                        s.focus_menu_selected();
                         return;
                     }
-                    if lkey == LogicalKey::Escape && mods.is_empty() {
-                        if let Some(top) = s.active_menu() {
+                    if mods.is_empty() && matches!(lkey, LogicalKey::Up | LogicalKey::Down) {
+                        let hist = s.chat_sent_history.borrow();
+                        if !hist.is_empty() {
+                            let next_cur = match (s.chat_hist_cursor.get(), lkey) {
+                                (None, LogicalKey::Up) => Some(hist.len() - 1),
+                                (Some(i), LogicalKey::Up) => Some(i.saturating_sub(1)),
+                                (Some(i), LogicalKey::Down) if i + 1 < hist.len() => Some(i + 1),
+                                _ => None,
+                            };
+                            s.chat_hist_cursor.set(next_cur);
+                            match next_cur {
+                                Some(i) => s.chat_ctrl.set_value(&hist[i]),
+                                None => s.chat_ctrl.set_value(""),
+                            }
+                            s.chat_ctrl.set_insertion_point_end();
+                            return;
+                        }
+                    }
+                    kev.event.skip(true);
+                    return;
+                }
+
+                // 3. MenuListBox exact parity (`FUN_1400733f0`, `FUN_140027700`, `FUN_140028050`, `FUN_140073dc0`)
+                if in_menu {
+                    if let Some(top) = s.active_menu() {
+                        // Local menu inline Left/Right/Delete/Ctrl+Up/Down adjustments
+                        if top.is_local && s.handle_local_menu_key(top.id, top.selected, lkey, mods) {
+                            return;
+                        }
+
+                        // Enter / NumpadEnter
+                        if mods.is_empty() && matches!(lkey, LogicalKey::Return | LogicalKey::NumpadEnter) {
+                            let sel = s.menu_list.get_selection().map(|i| i as usize).unwrap_or(top.selected);
+                            s.activate_selected_menu(sel);
+                            return;
+                        }
+
+                        // Escape
+                        if mods.is_empty() && lkey == LogicalKey::Escape {
                             if top.is_local {
                                 s.pop_top_menu();
-                            } else {
+                            } else if s.connected.get() {
                                 s.send(ClientMsg::MenuSelect {
                                     id: top.id,
                                     index: Some(-1),
                                     value: None,
                                 });
+                                if !top.persist {
+                                    s.pop_top_menu_silent();
+                                }
+                            }
+                            return;
+                        }
+
+                        // Up/Down/Home/End (+ Shift=Home/End) & multi-column Left/Right, skipping dividers
+                        if !mods.alt && !mods.ctrl {
+                            match lkey {
+                                LogicalKey::Up
+                                | LogicalKey::Down
+                                | LogicalKey::Home
+                                | LogicalKey::End
+                                | LogicalKey::NumpadUp
+                                | LogicalKey::NumpadDown
+                                | LogicalKey::NumpadHome
+                                | LogicalKey::NumpadEnd => {
+                                    let (new_idx, hit_bound) = {
+                                        let mut stack = s.menu_stack.borrow_mut();
+                                        if let Some(m) = stack.last_mut() {
+                                            if mods.shift
+                                                || matches!(
+                                                    lkey,
+                                                    LogicalKey::Home
+                                                        | LogicalKey::End
+                                                        | LogicalKey::NumpadHome
+                                                        | LogicalKey::NumpadEnd
+                                                )
+                                            {
+                                                let target = if matches!(
+                                                    lkey,
+                                                    LogicalKey::Up
+                                                        | LogicalKey::Home
+                                                        | LogicalKey::NumpadUp
+                                                        | LogicalKey::NumpadHome
+                                                ) {
+                                                    0
+                                                } else {
+                                                    m.items.len().saturating_sub(1)
+                                                };
+                                                m.jump_to(target)
+                                            } else {
+                                                let cols = m.columns as isize;
+                                                let d = if matches!(lkey, LogicalKey::Up | LogicalKey::NumpadUp) {
+                                                    -cols
+                                                } else {
+                                                    cols
+                                                };
+                                                m.move_selection(d)
+                                            }
+                                        } else {
+                                            (0, true)
+                                        }
+                                    };
+                                    if hit_bound {
+                                        s.audio.play_ui("menubounds");
+                                    } else {
+                                        s.rebuilding_menu.set(true);
+                                        s.menu_list.set_selection(new_idx as u32, true);
+                                        s.menu_list.ensure_visible(new_idx as i32);
+                                        s.rebuilding_menu.set(false);
+                                        s.audio.play_ui("menumove");
+                                        s.announce_selected_menu_item(false);
+                                    }
+                                    return;
+                                }
+                                LogicalKey::Left
+                                | LogicalKey::Right
+                                | LogicalKey::NumpadLeft
+                                | LogicalKey::NumpadRight
+                                    if top.columns > 1 =>
+                                {
+                                    let d = if matches!(lkey, LogicalKey::Left | LogicalKey::NumpadLeft) {
+                                        -1
+                                    } else {
+                                        1
+                                    };
+                                    let (new_idx, hit_bound) = s
+                                        .menu_stack
+                                        .borrow_mut()
+                                        .last_mut()
+                                        .map(|m| m.move_selection(d))
+                                        .unwrap_or((0, true));
+                                    if hit_bound {
+                                        s.audio.play_ui("menubounds");
+                                    } else {
+                                        s.rebuilding_menu.set(true);
+                                        s.menu_list.set_selection(new_idx as u32, true);
+                                        s.menu_list.ensure_visible(new_idx as i32);
+                                        s.rebuilding_menu.set(false);
+                                        s.audio.play_ui("menumove");
+                                        s.announce_selected_menu_item(false);
+                                    }
+                                    return;
+                                }
+                                _ => {}
                             }
                         }
-                        return;
-                    }
-                    if let LogicalKey::Char(ch) = lkey {
-                        if mods.is_empty() || (mods.shift && !mods.ctrl && !mods.alt) {
-                            let prefix = s.typeahead.borrow_mut().push(ch, Instant::now()).to_string();
-                            let found = {
-                                let mut stack = s.menu_stack.borrow_mut();
-                                stack.last_mut().and_then(|m| {
-                                    if m.letter_navigation {
-                                        let idx = m.find_by_prefix(&prefix, true)?;
+
+                        // 500ms multi-char typeahead + quick_select (`FUN_140073dc0`)
+                        if mods.is_empty() && !top.pass_keys && top.letter_navigation {
+                            if let LogicalKey::Char(ch) = lkey {
+                                if top.quick_select && ('1'..='9').contains(&ch) {
+                                    let target = (ch as u8 - b'1') as usize;
+                                    let valid = top
+                                        .items
+                                        .get(target)
+                                        .map(|it| !it.skip && !it.disabled)
+                                        .unwrap_or(false);
+                                    if valid {
+                                        if let Some(m) = s.menu_stack.borrow_mut().last_mut() {
+                                            m.selected = target;
+                                        }
+                                        s.menu_list.set_selection(target as u32, true);
+                                        s.menu_list.ensure_visible(target as i32);
+                                        s.activate_selected_menu(target);
+                                        return;
+                                    }
+                                }
+                                let prefix = s.typeahead.borrow_mut().push(ch, Instant::now()).to_string();
+                                let prefer_cur = prefix.chars().count() > 1;
+                                let found = {
+                                    let mut stack = s.menu_stack.borrow_mut();
+                                    stack.last_mut().and_then(|m| {
+                                        let idx = m.find_by_prefix(&prefix, prefer_cur)?;
                                         m.selected = idx;
                                         Some(idx)
-                                    } else {
-                                        None
+                                    })
+                                };
+                                if let Some(idx) = found {
+                                    s.rebuilding_menu.set(true);
+                                    s.menu_list.set_selection(idx as u32, true);
+                                    s.menu_list.ensure_visible(idx as i32);
+                                    s.rebuilding_menu.set(false);
+                                    s.announce_selected_menu_item(false);
+                                    return;
+                                }
+                                if !top.is_local && s.connected.get() {
+                                    if let Some(code) = encode_server_key(lkey, mods) {
+                                        if top.pass_keys {
+                                            s.send(ClientMsg::KeyInMenu {
+                                                id: top.id,
+                                                index: top.selected as i32,
+                                                key: code,
+                                                value: top.current().map(|i| i.value.clone()).unwrap_or_default(),
+                                            });
+                                        } else {
+                                            s.send(ClientMsg::Key(code));
+                                        }
+                                        return;
                                     }
-                                })
-                            };
-                            if let Some(idx) = found {
-                                s.menu_list.set_selection(idx as u32, true);
-                                s.menu_list.ensure_visible(idx as i32);
-                                s.announce_selected_menu_item(false);
+                                } else {
+                                    s.audio.play_ui("menubounds");
+                                    return;
+                                }
+                            }
+                        }
+
+                        // Server key routing matching FUN_1400733f0: `passKeys` -> `keyInMenu`, else `key`.
+                        if !top.is_local
+                            && s.connected.get()
+                            && (top.pass_keys
+                                || mods.ctrl
+                                || mods.alt
+                                || mods.shift
+                                || matches!(
+                                    lkey,
+                                    LogicalKey::F(_)
+                                        | LogicalKey::Left
+                                        | LogicalKey::Right
+                                        | LogicalKey::NumpadLeft
+                                        | LogicalKey::NumpadRight
+                                        | LogicalKey::Space
+                                        | LogicalKey::Backspace
+                                        | LogicalKey::Delete
+                                        | LogicalKey::Char(_)
+                                        | LogicalKey::NumpadDigit(_)
+                                ))
+                        {
+                            if let Some(code) = encode_server_key(lkey, mods) {
+                                let space_on_toggle = lkey == LogicalKey::Space
+                                    && top.current().map(|i| i.checkable).unwrap_or(false);
+                                if top.pass_keys || space_on_toggle {
+                                    s.send(ClientMsg::KeyInMenu {
+                                        id: top.id,
+                                        index: top.selected as i32,
+                                        key: code,
+                                        value: top.current().map(|i| i.value.clone()).unwrap_or_default(),
+                                    });
+                                } else {
+                                    s.send(ClientMsg::Key(code));
+                                }
                                 return;
                             }
                         }
-                    }
-                }
-
-                // Chat sent-history recall with Up/Down
-                if typing_chat && mods.is_empty() && matches!(lkey, LogicalKey::Up | LogicalKey::Down) {
-                    let hist = s.chat_sent_history.borrow();
-                    if !hist.is_empty() {
-                        let next_cur = match (s.chat_hist_cursor.get(), lkey) {
-                            (None, LogicalKey::Up) => Some(hist.len() - 1),
-                            (Some(i), LogicalKey::Up) => Some(i.saturating_sub(1)),
-                            (Some(i), LogicalKey::Down) if i + 1 < hist.len() => Some(i + 1),
-                            _ => None,
-                        };
-                        s.chat_hist_cursor.set(next_cur);
-                        match next_cur {
-                            Some(i) => s.chat_ctrl.set_value(&hist[i]),
-                            None => s.chat_ctrl.set_value(""),
+                    } else if s.connected.get() {
+                        // Exact FUN_1400733f0: when menu_stack is EMPTY (e.g. after closeMenu id=0 upon
+                        // joining a table!), forward ALL non-Tab keys straight to the server as `cmd=key`!
+                        if let Some(code) = encode_server_key(lkey, mods) {
+                            s.send(ClientMsg::Key(code));
+                            return;
                         }
-                        s.chat_ctrl.set_insertion_point_end();
-                        return;
                     }
                 }
 
-                // Forward F-keys when connected
+                // 4. Function keys from elsewhere in the window.
                 if s.connected.get() && matches!(lkey, LogicalKey::F(_)) {
                     if let Some(code) = encode_server_key(lkey, mods) {
                         s.send(ClientMsg::Key(code));
@@ -2216,7 +2684,7 @@ fn main() {
                 };
                 if !s.chat_ctrl.has_focus() && s.menu_stack.borrow().last().map(|m| m.id >= 0).unwrap_or(true) {
                     if let Some(ref host) = *s.lua_host.borrow() {
-                        if let Some(lkey) = kev.get_key_code().and_then(logical_key_from_wx) {
+                        if let Some(lkey) = logical_key_from_wx_event(&kev) {
                             if let Some(code) = encode_server_key(lkey, modifiers_from_wx(&kev)) {
                                 host.input.key_up(code);
                             }
@@ -2273,13 +2741,16 @@ fn main() {
             });
         }
 
-        // 16ms ServerEvent pump timer (kept alive via Rc cell leaked cleanly on app exit)
+        // 16ms ServerEvent pump timer with modal re-entrancy guard
         let rx_cell = Rc::new(RefCell::new(event_rx));
         let pump_timer = Box::leak(Box::new(Timer::new(&frame)));
         {
             let s = state.clone();
             let rx_c = rx_cell;
             pump_timer.on_tick(move |_| {
+                if s.pumping.replace(true) {
+                    return;
+                }
                 let mut batch = Vec::new();
                 if let Ok(mut rx) = rx_c.try_borrow_mut() {
                     while let Ok(ev) = rx.try_recv() {
@@ -2289,6 +2760,7 @@ fn main() {
                 for ev in batch {
                     s.handle_server_event(ev);
                 }
+                s.pumping.set(false);
             });
         }
         pump_timer.start(16, false);
@@ -2303,7 +2775,7 @@ fn main() {
             upd_timer.start(2000, true);
         }
 
-        frame.set_sizer(root_sizer, true);
+        frame.set_sizer(frame_sizer, true);
         state.apply_theme();
         state.render_history();
         state.render_menu();
