@@ -4,11 +4,17 @@ All notable changes to `qcgc-linux` (and the shared `qcgc-core` / `qcgc-wx` clie
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use Semantic Versioning (with `-alpha.N` pre-release tags during early testing).
 
-## [0.1.0-alpha.5] - Unreleased
+## [0.1.0-alpha.5] - 2026-12-28
 
 ### Fixed
 - **Menu screen-reader announcements on `Up`/`Down`/`Home`/`End` (`crates/qcgc-ui-wx/src/main.rs`):** `wxGTK3`'s `wxListBox::SetSelection` did not move the `GtkTreeView` keyboard focus cursor, so Linda/Orca stayed silent until refocusing. Added `linux_a11y::sync_listbox_cursor` (`gtk_tree_view_set_cursor`), `linux_a11y::set_listbox_accessible_name` (`atk_object_set_name` on the inner `table`), and native arrow pass-through for normal single-column moves (`object:active-descendant-changed` + `state-changed:focused` verified live).
-- **`Ctrl+F` (Friends list) and `Ctrl+R` server shortcut conflicts (`crates/qcgc-core/src/keymap.rs`, `crates/qcgc-core/src/local_menus.rs`):** moved client Search to `Ctrl+Shift+F` and Reconnect to `Ctrl+Shift+R`, leaving `Ctrl+F` (`0x246`, Friends list) and `Ctrl+R` free for `qcsalon.net`. Also suppressed GTK3 `GtkTreeView`'s built-in `start-interactive-search` popup on `Ctrl+F` in offline/local menus.
+- **`Ctrl+F` (Friends), `Ctrl+Shift+F` (Forum), `Ctrl+R` (Reply), `Ctrl+Shift+O`, and `Ctrl+Shift+C` server shortcut conflicts (`crates/qcgc-core/src/keymap.rs`, `crates/qcgc-core/src/local_menus.rs`, `crates/qcgc-ui-wx/src/main.rs`):** moved ALL client-side enhancement letter shortcuts onto `Alt+Shift+` (`Alt+Shift+F` Search, `Alt+Shift+R` Reconnect, `Alt+Shift+C` Copy view, `Alt+Shift+M` Menu stack switcher, `Alt+Shift+O` Local settings; plus `Alt+U` Next unread), leaving every `Ctrl+<letter>` and `Ctrl+Shift+<letter>` shortcut free for `qcsalon.net`. Also suppressed GTK3 `GtkTreeView`'s built-in `start-interactive-search` popup on `Ctrl+F` in offline/local menus.
+- **Ghidra decompiled-source parity fixes (`crates/qcgc-core/src/keymap.rs`, `crates/qcgc-ui-wx/src/main.rs`):**
+  - Forward `FUN_14005f0b0` shortcuts (`Ctrl+F`, `Ctrl+Shift+F`, `Ctrl+R`, `F1..F4`, `F9..F11`, etc.) from **Chat** and **History**, not just Menu (`should_forward_text_key`).
+  - Restore `Shift+F10` **History** context menu (`Copy`, `Select all`, `Clear history` — `FUN_140061ed0` / `FUN_140062280`).
+  - Match `FUN_1400733f0` / `FUN_140073dc0` typeahead & `quickSelect`: stop leaking plain letters to the server when `!passKeys && (letterNavigation || quickSelect)`, and allow `quickSelect` (`1..9`) even when `letterNavigation` is false.
+  - Guard `keyInMenu` on empty/out-of-range menus (`FUN_140028050` fallback to `key`).
+  - Set Chat max length to `4095` (`FUN_1400665c0`) and select after the first space when recalling `#`/`/`/`@` messages (`chat_recall_selection`, `FUN_140061310`).
 - **Main menu (`2800`) vs lobby/spectator menu (`2808`) on table exit (`crates/qcgc-ui-wx/src/main.rs`, `crates/qcgc-ui-gtk/src/ui/mod.rs`):** removed the 6-second `in_login_burst` restriction so `2800` (*Create/Join/Options*) stays on top after `closeMenu id=0` when exiting a table (not only at login); `Alt+Shift+M` still swaps to `2808`.
 - **Negative `closeMenu` stack pops in `qcgc-wx` (`crates/qcgc-ui-wx/src/main.rs`):** synced `close_menu(id < 0)` semantics with `FUN_1405a5d80`.
 

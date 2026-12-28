@@ -3,7 +3,7 @@
 ;   ISCC.exe /DAppVersion=0.1.0-alpha.4 packaging\windows\qcgc-setup.iss
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0-alpha.4"
+  #define AppVersion "0.1.0-alpha.5"
 #endif
 
 #define AppName "QuentinC Gameroom (qcgc-wx)"

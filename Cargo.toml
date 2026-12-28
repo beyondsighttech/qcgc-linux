@@ -4,6 +4,6 @@ members = ["crates/qcgc-core", "crates/qcgc-ui-wx", "crates/qcgc-ui-gtk"]
 default-members = ["crates/qcgc-ui-wx"]
 
 [workspace.package]
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 edition = "2024"
 license = "MIT"

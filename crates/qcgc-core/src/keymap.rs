@@ -52,8 +52,9 @@ pub enum AccelAction {
     FocusChat,
     /// `Ctrl+Shift+Delete` (cmd `0xbbb` / 3003) — clear current view history.
     ClearHistory,
-    // --- Client-side enhancements (non-conflicting with the 31 stock QCGC accelerators) ---
-    /// `Ctrl+Shift+F` — search in focused pane (History or Menu). Leaves `Ctrl+F` free for server Friends list.
+    // --- Client-side enhancements (grouped on Alt+Shift / Alt+U so ALL Ctrl+letter and
+    //     Ctrl+Shift+letter keys remain 100% free for qcsalon.net server shortcuts!) ---
+    /// `Alt+Shift+F` — search in focused pane (History or Menu).
     SearchPane,
     /// `F3` — next match in active search.
     SearchNext,
@@ -61,9 +62,9 @@ pub enum AccelAction {
     SearchPrev,
     /// `Alt+U` — jump to next view/buffer with unread messages.
     NextUnreadView,
-    /// `Ctrl+Shift+C` — copy active history view.
+    /// `Alt+Shift+C` — copy active history view.
     CopyActiveView,
-    /// `Ctrl+Shift+R` — reconnect when disconnected. Leaves `Ctrl+R` free for server.
+    /// `Alt+Shift+R` — reconnect when disconnected.
     Reconnect,
     /// `Alt+Shift+M` — switch between stacked menus (e.g. `2800` Main menu ↔ `2808` Actions).
     SwitchMenuStack,
@@ -185,6 +186,42 @@ impl Modifiers {
     }
 }
 
+/// Exact `FUN_14005f0b0` (`04_ui_mainwindow_menu_dialogs.c`) filter deciding which key presses
+/// from the Chat input or History log are forwarded directly to the server via `cmd=key`.
+/// Keeps `Ctrl+C`/`Ctrl+V` local for clipboard and `Alt+C`/`Alt+H`/`Alt+M` for pane focus.
+pub fn should_forward_text_key(key: LogicalKey, mods: Modifiers) -> bool {
+    if !mods.alt && matches!(key, LogicalKey::F(1..=4) | LogicalKey::F(9..=11)) {
+        return true;
+    }
+    let LogicalKey::Char(ch) = key else {
+        return false;
+    };
+    if !ch.is_ascii_alphabetic() {
+        return false;
+    }
+    let up = ch.to_ascii_uppercase();
+    if mods.ctrl {
+        !matches!(up, 'C' | 'V')
+    } else if mods.alt || mods.meta {
+        !matches!(up, 'C' | 'H' | 'M')
+    } else {
+        false
+    }
+}
+
+/// Exact `FUN_140061310` selection range when recalling sent chat messages with `Up`/`Down`.
+/// Messages starting with `#`, `/`, or `@` select everything after the first space so the user
+/// can immediately type a reply to the same recipient/command; all others select all (`-1, -1`).
+pub fn chat_recall_selection(text: &str) -> (i64, i64) {
+    if matches!(text.as_bytes().first(), Some(b'#' | b'/' | b'@')) {
+        if let Some(sp_char_idx) = text.chars().position(|c| c == ' ') {
+            let total_chars = text.chars().count();
+            return ((sp_char_idx + 1) as i64, total_chars as i64);
+        }
+    }
+    (-1, -1)
+}
+
 /// Match a key press against the exact 31-entry `qcgc_exact.exe` `MainWindow` accelerator table (`FUN_1400665c0`).
 pub fn match_accelerator(key: LogicalKey, mods: Modifiers) -> Option<AccelAction> {
     if mods.meta {
@@ -219,10 +256,10 @@ pub fn match_accelerator(key: LogicalKey, mods: Modifiers) -> Option<AccelAction
         (false, true, false, LogicalKey::Char('m' | 'M')) => Some(AccelAction::FocusMenu),
         (false, true, false, LogicalKey::Char('c' | 'C')) => Some(AccelAction::FocusChat),
         (true, false, true, LogicalKey::Delete) => Some(AccelAction::ClearHistory),
-        (true, false, true, LogicalKey::Char('f' | 'F')) => Some(AccelAction::SearchPane),
+        (false, true, true, LogicalKey::Char('f' | 'F')) => Some(AccelAction::SearchPane),
         (false, true, false, LogicalKey::Char('u' | 'U')) => Some(AccelAction::NextUnreadView),
-        (true, false, true, LogicalKey::Char('c' | 'C')) => Some(AccelAction::CopyActiveView),
-        (true, false, true, LogicalKey::Char('r' | 'R')) => Some(AccelAction::Reconnect),
+        (false, true, true, LogicalKey::Char('c' | 'C')) => Some(AccelAction::CopyActiveView),
+        (false, true, true, LogicalKey::Char('r' | 'R')) => Some(AccelAction::Reconnect),
         (false, true, true, LogicalKey::Char('m' | 'M')) => Some(AccelAction::SwitchMenuStack),
         _ => None,
     }

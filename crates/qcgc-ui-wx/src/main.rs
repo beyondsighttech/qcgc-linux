@@ -24,7 +24,10 @@ use qcgc_core::config::{
 use qcgc_core::games_ai;
 use qcgc_core::history::{CursorMove, HistoryManager, extract_first_url};
 use qcgc_core::i18n::{Translations, detect_system_lang};
-use qcgc_core::keymap::{AccelAction, LogicalKey, encode_server_key, match_accelerator};
+use qcgc_core::keymap::{
+    AccelAction, LogicalKey, chat_recall_selection, encode_server_key, match_accelerator,
+    should_forward_text_key,
+};
 use qcgc_core::local_menus::{
     MENU_AUDIO, MENU_AUDIO_DEV_NOTIF, MENU_AUDIO_DEV_SOUND, MENU_AUDIO_DEV_STREAMS,
     MENU_CHANNEL_BASE, MENU_CHANNELS, MENU_COLOURS, MENU_INTERFACE, MENU_OFFLINE, MENU_PROFILES,
@@ -638,6 +641,31 @@ impl AppState {
         }
         self.render_menu();
         self.focus_menu_selected();
+    }
+
+    fn show_history_context_menu(&self) {
+        const ID_HIST_COPY: i32 = 9001;
+        const ID_HIST_SELECT_ALL: i32 = 9002;
+        const ID_HIST_CLEAR: i32 = 9003;
+        let (copy_lbl, sel_lbl, clr_lbl) = {
+            let t = self.tr.borrow();
+            let pick = |k: &str, fb: &str| {
+                let s = t.get_plain(k);
+                if s.is_empty() || s == k { fb.to_string() } else { s }
+            };
+            (
+                pick("copy", "Copy"),
+                pick("selectAll", "Select all"),
+                pick("clearHistory", "Clear history"),
+            )
+        };
+        let mut menu = Menu::builder()
+            .append_item(ID_HIST_COPY, &copy_lbl, "")
+            .append_item(ID_HIST_SELECT_ALL, &sel_lbl, "")
+            .append_separator()
+            .append_item(ID_HIST_CLEAR, &clr_lbl, "")
+            .build();
+        self.frame.popup_menu(&mut menu, None);
     }
 
     fn open_local_menu(self: &Rc<Self>, id: i32) {
@@ -2556,9 +2584,11 @@ fn main() {
         // In wxGTK3 ATK and Win32 MSAA/UIA, the immediately preceding StaticText sets the edit box's accessible label!
         let chat_row = BoxSizer::builder(Orientation::Horizontal).build();
         let chat_label = StaticText::builder(&main_panel).with_label(&chat_mnem).build();
+        // Match FUN_1400665c0 chat input max length (`0xfff` = 4095).
         let chat_ctrl = TextCtrl::builder(&main_panel)
             .with_style(TextCtrlStyle::ProcessEnter)
             .build();
+        chat_ctrl.set_max_length(0xfff);
         chat_ctrl.set_name(&chat_plain);
         chat_row.add(&chat_label, 0, SizerFlag::AlignCenterVertical | SizerFlag::Left | SizerFlag::Right, 4);
         chat_row.add(&chat_ctrl, 1, SizerFlag::Expand | SizerFlag::Right, 4);
@@ -2620,6 +2650,30 @@ fn main() {
             frame.on_activate(move |ev| {
                 if let WindowEventData::Activate(a) = ev {
                     s.window_active.set(a.is_active());
+                }
+            });
+        }
+
+        // History context menu actions (FUN_140061ed0: Copy, Select all, Clear history).
+        {
+            let s = state.clone();
+            frame.on_menu_selected(move |ev| {
+                match ev.get_id() {
+                    9001 => {
+                        let sel = s.history_ctrl.get_string_selection();
+                        if !sel.is_empty() {
+                            copy_to_clipboard(&sel);
+                        } else if let Some(e) = s.history.borrow().active().and_then(|v| v.entries.get(v.cursor)) {
+                            copy_to_clipboard(&e.display_text);
+                        }
+                    }
+                    9002 => {
+                        s.history_ctrl.set_selection(-1, -1);
+                    }
+                    9003 => {
+                        s.handle_accel(AccelAction::ClearHistory);
+                    }
+                    _ => ev.skip(true),
                 }
             });
         }
@@ -2693,9 +2747,16 @@ fn main() {
                         return false;
                     };
 
-                    if (mods.shift && !mods.ctrl && !mods.alt && lkey == LogicalKey::F(10))
-                        || (mods.ctrl && mods.shift && !mods.alt && matches!(lkey, LogicalKey::Char('o')))
-                    {
+                    if mods.shift && !mods.ctrl && !mods.alt && lkey == LogicalKey::F(10) {
+                        if in_hist {
+                            // Exact FUN_140062280: Shift+F10 inside History opens Copy / Select all / Clear history.
+                            s.show_history_context_menu();
+                        } else {
+                            s.open_local_menu(0);
+                        }
+                        return true;
+                    }
+                    if mods.alt && mods.shift && !mods.ctrl && matches!(lkey, LogicalKey::Char('o')) {
                         s.open_local_menu(0);
                         return true;
                     }
@@ -2744,7 +2805,8 @@ fn main() {
                         return true;
                     }
 
-                    // 2. Chat edit box local Escape & sent-history recall (Up/Down)
+                    // 2. Chat edit box local Escape, sent-history recall (`FUN_140061310`),
+                    //    and server shortcut forwarding (`FUN_14005f0b0`: Ctrl+F/Shift+F/R/..., F1..F4, F9..F11).
                     if typing_chat {
                         if mods.is_empty() && lkey == LogicalKey::Escape {
                             s.focus_menu_selected();
@@ -2761,10 +2823,20 @@ fn main() {
                                 };
                                 s.chat_hist_cursor.set(next_cur);
                                 match next_cur {
-                                    Some(i) => s.chat_ctrl.set_value(&hist[i]),
+                                    Some(i) => {
+                                        let txt = &hist[i];
+                                        s.chat_ctrl.set_value(txt);
+                                        let (from, to) = chat_recall_selection(txt);
+                                        s.chat_ctrl.set_selection(from, to);
+                                    }
                                     None => s.chat_ctrl.set_value(""),
                                 }
-                                s.chat_ctrl.set_insertion_point_end();
+                                return true;
+                            }
+                        }
+                        if s.connected.get() && should_forward_text_key(lkey, mods) {
+                            if let Some(code) = encode_server_key(lkey, mods) {
+                                s.send(ClientMsg::Key(code));
                                 return true;
                             }
                         }
@@ -2904,8 +2976,8 @@ fn main() {
                                 }
                             }
 
-                            // 500ms multi-char typeahead + quick_select (`FUN_140073dc0`)
-                            if mods.is_empty() && !top.pass_keys && top.letter_navigation {
+                            // 500ms multi-char typeahead + quick_select (`FUN_140073dc0`, `FUN_1400733f0`).
+                            if mods.is_empty() && !top.pass_keys && (top.letter_navigation || top.quick_select) {
                                 if let LogicalKey::Char(ch) = lkey {
                                     if top.quick_select && ('1'..='9').contains(&ch) {
                                         let target = (ch as u8 - b'1') as usize;
@@ -2924,43 +2996,32 @@ fn main() {
                                             return true;
                                         }
                                     }
-                                    let prefix = s.typeahead.borrow_mut().push(ch, Instant::now()).to_string();
-                                    let prefer_cur = prefix.chars().count() > 1;
-                                    let found = {
-                                        let mut stack = s.menu_stack.borrow_mut();
-                                        stack.last_mut().and_then(|m| {
-                                            let idx = m.find_by_prefix(&prefix, prefer_cur)?;
-                                            m.selected = idx;
-                                            Some(idx)
-                                        })
-                                    };
-                                    if let Some(idx) = found {
-                                        s.select_menu_row(idx);
-                                        s.announce_selected_menu_item(false);
-                                        return true;
-                                    }
-                                    if !top.is_local && s.connected.get() {
-                                        if let Some(code) = encode_server_key(lkey, mods) {
-                                            if top.pass_keys {
-                                                s.send(ClientMsg::KeyInMenu {
-                                                    id: top.id,
-                                                    index: top.selected as i32,
-                                                    key: code,
-                                                    value: top.current().map(|i| i.value.clone()).unwrap_or_default(),
-                                                });
-                                            } else {
-                                                s.send(ClientMsg::Key(code));
-                                            }
+                                    if top.letter_navigation {
+                                        let prefix = s.typeahead.borrow_mut().push(ch, Instant::now()).to_string();
+                                        let prefer_cur = prefix.chars().count() > 1;
+                                        let found = {
+                                            let mut stack = s.menu_stack.borrow_mut();
+                                            stack.last_mut().and_then(|m| {
+                                                let idx = m.find_by_prefix(&prefix, prefer_cur)?;
+                                                m.selected = idx;
+                                                Some(idx)
+                                            })
+                                        };
+                                        if let Some(idx) = found {
+                                            s.select_menu_row(idx);
+                                            s.announce_selected_menu_item(false);
                                             return true;
                                         }
-                                    } else {
-                                        s.audio.play_ui("menubounds");
-                                        return true;
                                     }
+                                    // Exact FUN_1400733f0: do NOT leak plain chars to the server when
+                                    // !pass_keys && (letterNavigation || quickSelect).
+                                    s.audio.play_ui("menubounds");
+                                    return true;
                                 }
                             }
 
-                            // Server key routing matching FUN_1400733f0: `passKeys` -> `keyInMenu`, else `key`.
+                            // Server key routing matching FUN_1400733f0 / FUN_140028050:
+                            // `passKeys` -> `keyInMenu` (falling back to `key` if menu empty/out-of-range), else `key`.
                             if !top.is_local
                                 && s.connected.get()
                                 && (top.pass_keys
@@ -2984,7 +3045,7 @@ fn main() {
                                 if let Some(code) = encode_server_key(lkey, mods) {
                                     let space_on_toggle = lkey == LogicalKey::Space
                                         && top.current().map(|i| i.checkable).unwrap_or(false);
-                                    if top.pass_keys || space_on_toggle {
+                                    if (top.pass_keys || space_on_toggle) && top.selected < top.items.len() {
                                         s.send(ClientMsg::KeyInMenu {
                                             id: top.id,
                                             index: top.selected as i32,
@@ -3013,8 +3074,10 @@ fn main() {
                         }
                     }
 
-                    // 4. Function keys from elsewhere in the window.
-                    if s.connected.get() && matches!(lkey, LogicalKey::F(_)) {
+                    // 4. Exact FUN_14005f0b0 forwarding from History (and remaining window controls) + F-keys.
+                    if s.connected.get()
+                        && (should_forward_text_key(lkey, mods) || matches!(lkey, LogicalKey::F(_)))
+                    {
                         if let Some(code) = encode_server_key(lkey, mods) {
                             s.send(ClientMsg::Key(code));
                             return true;

@@ -7,8 +7,9 @@ use crate::games_ai;
 use crate::history::{CursorMove, HistoryManager, extract_first_url};
 use crate::i18n::{SUPPORTED_LANGS, Translations, amp_to_underscore};
 use crate::keymap::{
-    AccelAction, LogicalKey, MOD_ALT, MOD_CTRL, MOD_SHIFT, Modifiers, encode_server_key,
-    key_name_to_code, logical_key_from_gdk_keyval, match_accelerator,
+    AccelAction, LogicalKey, MOD_ALT, MOD_CTRL, MOD_SHIFT, Modifiers, chat_recall_selection,
+    encode_server_key, key_name_to_code, logical_key_from_gdk_keyval, match_accelerator,
+    should_forward_text_key,
 };
 use crate::menu_model::{MenuModel, resolve_color_name, strip_mnemonic};
 use crate::protocol::{
@@ -563,18 +564,49 @@ fn live_sound_objects_speech_gating_and_enhancements() {
     }));
     assert!(m2808_table.stack_label().contains("Table menu"));
 
-    // Non-conflicting enhancement accelerators (Ctrl+F / Ctrl+R stay free for Playroom server!)
+    // Non-conflicting enhancement accelerators (ALL Ctrl/Ctrl+Shift letter keys stay free for Playroom server:
+    // Ctrl+F Friends, Ctrl+Shift+F Forum, Ctrl+R Reply, etc.!)
     let ctrl = Modifiers { ctrl: true, ..Default::default() };
     let alt = Modifiers { alt: true, ..Default::default() };
     let cs = Modifiers { ctrl: true, shift: true, ..Default::default() };
     let als = Modifiers { alt: true, shift: true, ..Default::default() };
     assert_eq!(match_accelerator(LogicalKey::Char('f'), ctrl), None);
+    assert_eq!(match_accelerator(LogicalKey::Char('f'), cs), None);
     assert_eq!(match_accelerator(LogicalKey::Char('r'), ctrl), None);
-    assert_eq!(match_accelerator(LogicalKey::Char('f'), cs), Some(AccelAction::SearchPane));
+    assert_eq!(match_accelerator(LogicalKey::Char('r'), cs), None);
+    assert_eq!(match_accelerator(LogicalKey::Char('c'), cs), None);
+    assert_eq!(match_accelerator(LogicalKey::Char('f'), als), Some(AccelAction::SearchPane));
     assert_eq!(match_accelerator(LogicalKey::Char('u'), alt), Some(AccelAction::NextUnreadView));
-    assert_eq!(match_accelerator(LogicalKey::Char('c'), cs), Some(AccelAction::CopyActiveView));
-    assert_eq!(match_accelerator(LogicalKey::Char('r'), cs), Some(AccelAction::Reconnect));
+    assert_eq!(match_accelerator(LogicalKey::Char('c'), als), Some(AccelAction::CopyActiveView));
+    assert_eq!(match_accelerator(LogicalKey::Char('r'), als), Some(AccelAction::Reconnect));
     assert_eq!(match_accelerator(LogicalKey::Char('m'), als), Some(AccelAction::SwitchMenuStack));
+    assert_eq!(match_accelerator(LogicalKey::Char('o'), cs), None);
+
+    // Exact FUN_14005f0b0 text-pane forwarding (Chat & History)
+    let shift = Modifiers { shift: true, ..Default::default() };
+    assert!(should_forward_text_key(LogicalKey::Char('f'), ctrl));
+    assert!(should_forward_text_key(LogicalKey::Char('f'), cs));
+    assert!(should_forward_text_key(LogicalKey::Char('r'), ctrl));
+    assert!(should_forward_text_key(LogicalKey::Char('u'), ctrl));
+    assert!(should_forward_text_key(LogicalKey::F(1), Modifiers::default()));
+    assert!(should_forward_text_key(LogicalKey::F(4), shift));
+    assert!(should_forward_text_key(LogicalKey::F(10), shift));
+    assert!(should_forward_text_key(LogicalKey::Char('d'), alt));
+    assert!(!should_forward_text_key(LogicalKey::Char('c'), ctrl));
+    assert!(!should_forward_text_key(LogicalKey::Char('v'), ctrl));
+    assert!(!should_forward_text_key(LogicalKey::Char('c'), alt));
+    assert!(!should_forward_text_key(LogicalKey::Char('h'), alt));
+    assert!(!should_forward_text_key(LogicalKey::Char('m'), alt));
+    assert!(!should_forward_text_key(LogicalKey::F(4), alt));
+    assert!(!should_forward_text_key(LogicalKey::F(6), Modifiers::default()));
+    assert!(!should_forward_text_key(LogicalKey::Char('a'), Modifiers::default()));
+
+    // Exact FUN_140061310 chat recall selection
+    assert_eq!(chat_recall_selection("#alice hello there"), (7, 18));
+    assert_eq!(chat_recall_selection("/join lobby"), (6, 11));
+    assert_eq!(chat_recall_selection("@bob hi"), (5, 7));
+    assert_eq!(chat_recall_selection("regular message"), (-1, -1));
+    assert_eq!(chat_recall_selection("#nospace"), (-1, -1));
 
     // Exact original Windows QCGC window title server key mapping (`02_app_actions_localmenu.c:3727..3759`)
     assert_eq!(crate::ui::AppState::server_title_key("game.qcsalon.net:1443"), "servernamessl");

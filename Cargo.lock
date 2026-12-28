@@ -1855,7 +1855,7 @@ dependencies = [
 
 [[package]]
 name = "qcgc-core"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "aes",
  "anyhow",
@@ -1889,7 +1889,7 @@ dependencies = [
 
 [[package]]
 name = "qcgc-linux"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "base64 0.22.1",
  "env_logger",
@@ -1905,7 +1905,7 @@ dependencies = [
 
 [[package]]
 name = "qcgc-ui-wx"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "base64 0.22.1",
  "env_logger",
